@@ -1,0 +1,197 @@
+{
+  "note": "positive gap = overconfidence; ECE is unsigned",
+  "per_seed": {
+    "42": {
+      "S2": {
+        "clean": {
+          "accuracy": 0.9806,
+          "mean_confidence": 0.9704,
+          "gap": -0.0102,
+          "ece": 0.0129,
+          "nll": 0.059,
+          "brier": 0.0305
+        },
+        "fgsm": {
+          "accuracy": 0.2139,
+          "mean_confidence": 0.888,
+          "gap": 0.6741,
+          "ece": 0.6741,
+          "nll": 10.2305,
+          "brier": 1.4527
+        },
+        "pgd": {
+          "accuracy": 0.0,
+          "mean_confidence": 0.9976,
+          "gap": 0.9976,
+          "ece": 0.9976,
+          "nll": 21.4512,
+          "brier": 1.9958
+        }
+      },
+      "S3": {
+        "clean": {
+          "accuracy": 0.9389,
+          "mean_confidence": 0.9199,
+          "gap": -0.019,
+          "ece": 0.0379,
+          "nll": 0.1704,
+          "brier": 0.0914
+        },
+        "fgsm": {
+          "accuracy": 0.7611,
+          "mean_confidence": 0.7579,
+          "gap": -0.0032,
+          "ece": 0.0802,
+          "nll": 0.6823,
+          "brier": 0.3627
+        },
+        "pgd": {
+          "accuracy": 0.3,
+          "mean_confidence": 0.8157,
+          "gap": 0.5157,
+          "ece": 0.5157,
+          "nll": 2.807,
+          "brier": 1.1338
+        }
+      }
+    },
+    "123": {
+      "S2": {
+        "clean": {
+          "accuracy": 0.9972,
+          "mean_confidence": 0.9737,
+          "gap": -0.0235,
+          "ece": 0.0235,
+          "nll": 0.0307,
+          "brier": 0.0091
+        },
+        "fgsm": {
+          "accuracy": 0.1167,
+          "mean_confidence": 0.8981,
+          "gap": 0.7814,
+          "ece": 0.7815,
+          "nll": 12.4745,
+          "brier": 1.6368
+        },
+        "pgd": {
+          "accuracy": 0.0,
+          "mean_confidence": 0.9995,
+          "gap": 0.9995,
+          "ece": 0.9995,
+          "nll": 22.0041,
+          "brier": 1.9985
+        }
+      },
+      "S3": {
+        "clean": {
+          "accuracy": 0.9556,
+          "mean_confidence": 0.8814,
+          "gap": -0.0742,
+          "ece": 0.0742,
+          "nll": 0.17,
+          "brier": 0.0748
+        },
+        "fgsm": {
+          "accuracy": 0.6667,
+          "mean_confidence": 0.7011,
+          "gap": 0.0344,
+          "ece": 0.0657,
+          "nll": 0.7946,
+          "brier": 0.4463
+        },
+        "pgd": {
+          "accuracy": 0.3556,
+          "mean_confidence": 0.7625,
+          "gap": 0.4069,
+          "ece": 0.407,
+          "nll": 2.0198,
+          "brier": 0.9888
+        }
+      }
+    },
+    "999": {
+      "S2": {
+        "clean": {
+          "accuracy": 0.9944,
+          "mean_confidence": 0.9792,
+          "gap": -0.0152,
+          "ece": 0.0203,
+          "nll": 0.0294,
+          "brier": 0.0111
+        },
+        "fgsm": {
+          "accuracy": 0.1139,
+          "mean_confidence": 0.8401,
+          "gap": 0.7262,
+          "ece": 0.7262,
+          "nll": 8.6798,
+          "brier": 1.5239
+        },
+        "pgd": {
+          "accuracy": 0.0,
+          "mean_confidence": 0.9983,
+          "gap": 0.9983,
+          "ece": 0.9983,
+          "nll": 20.2835,
+          "brier": 1.9968
+        }
+      },
+      "S3": {
+        "clean": {
+          "accuracy": 0.9472,
+          "mean_confidence": 0.879,
+          "gap": -0.0682,
+          "ece": 0.0682,
+          "nll": 0.198,
+          "brier": 0.0926
+        },
+        "fgsm": {
+          "accuracy": 0.6861,
+          "mean_confidence": 0.7086,
+          "gap": 0.0225,
+          "ece": 0.0573,
+          "nll": 0.7159,
+          "brier": 0.4038
+        },
+        "pgd": {
+          "accuracy": 0.3361,
+          "mean_confidence": 0.7514,
+          "gap": 0.4153,
+          "ece": 0.4153,
+          "nll": 1.8151,
+          "brier": 0.9456
+        }
+      }
+    }
+  },
+  "summary": {
+    "S2": {
+      "clean": {
+        "gap_mean": -0.0163,
+        "gap_std": 0.0067
+      },
+      "fgsm": {
+        "gap_mean": 0.7272,
+        "gap_std": 0.0537
+      },
+      "pgd": {
+        "gap_mean": 0.9985,
+        "gap_std": 0.001
+      }
+    },
+    "S3": {
+      "clean": {
+        "gap_mean": -0.0538,
+        "gap_std": 0.0303
+      },
+      "fgsm": {
+        "gap_mean": 0.0179,
+        "gap_std": 0.0192
+      },
+      "pgd": {
+        "gap_mean": 0.446,
+        "gap_std": 0.0605
+      }
+    }
+  }
+}

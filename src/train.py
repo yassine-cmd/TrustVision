@@ -29,6 +29,26 @@ def set_seed(seed: int = 42) -> None:
         torch.backends.cudnn.benchmark = False
 
 
+def _augment_batch(images: torch.Tensor) -> torch.Tensor:
+    """Ordinary label-preserving augmentation for surface-defect images.
+
+    Per-sample horizontal/vertical flips (defect texture is orientation-free
+    for this top-down imaging setup) and a mild photometric jitter
+    (brightness +/-0.1, contrast 0.8--1.2 around the per-image mean).
+    Operates on CPU/GPU tensors in [0, 1] and preserves shape and labels.
+    """
+    bsz = images.size(0)
+    device = images.device
+    flip_h = (torch.rand(bsz, device=device) < 0.5).view(bsz, 1, 1, 1)
+    images = torch.where(flip_h, torch.flip(images, dims=[3]), images)
+    flip_v = (torch.rand(bsz, device=device) < 0.5).view(bsz, 1, 1, 1)
+    images = torch.where(flip_v, torch.flip(images, dims=[2]), images)
+    brightness = (torch.rand(bsz, 1, 1, 1, device=device) * 0.2 - 0.1)
+    contrast = 0.8 + 0.4 * torch.rand(bsz, 1, 1, 1, device=device)
+    mean = images.mean(dim=(2, 3), keepdim=True)
+    return torch.clamp((images - mean) * contrast + mean + brightness, 0.0, 1.0)
+
+
 def train_cnn(
     seed: int = 42,
     epochs: int = 15,
@@ -41,6 +61,8 @@ def train_cnn(
     adv_eps: float = 0.03,
     adv_ratio: float = 0.5,
     random_start: bool = True,
+    perturbation: str = "fgsm",
+    augment: bool = False,
     root_dir: str = "data/NEU-CLS",
     label_fraction: float = 1.0,
     task_classes: Optional[List[int]] = None,
@@ -64,6 +86,14 @@ def train_cnn(
         adv_eps: Attack perturbation budget for adversarial training.
         adv_ratio: Proportion of adversarial examples in the batch.
         random_start: Random initial perturbation to avoid catastrophic overfitting.
+        perturbation: Perturbation used when ``adversarial`` is True. ``"fgsm"``
+            (default) uses a sign-gradient step; ``"noise"`` uses a random
+            Rademacher (+/- adv_eps) perturbation, as a non-adversarial control.
+        augment: If True, apply ordinary flips + photometric jitter to each
+            training batch (see :func:`_augment_batch`). Used for the
+            augmentation baseline of the Q3 revision; combined with
+            ``adversarial=True`` the augmentation is applied before the
+            perturbation is generated.
         root_dir: Path to NEU-CLS dataset.
         label_fraction: Proportion of training labels to use (0.01, 0.05, 0.10, 1.0).
         task_classes: Subset of classes to train on (e.g. [0, 1, 2] for S4 task 1).
@@ -121,6 +151,9 @@ def train_cnn(
             images = images.to(device)
             labels = labels.to(device)
 
+            if augment:
+                images = _augment_batch(images)
+
             if adversarial:
                 # Fast Adversarial Training with random start (Wong et al., ICLR 2020)
                 bsz = images.size(0)
@@ -144,8 +177,25 @@ def train_cnn(
                     else:
                         adv_init = target_imgs
 
-                    # 3. FGSM attack step
-                    adv_imgs = fgsm_attack(model, adv_init, target_lbls, eps=adv_eps)
+                    # 3. Perturbation step: FGSM, or random sign noise as control.
+                    if perturbation == "noise":
+                        noise = (
+                            torch.randint(
+                                0,
+                                2,
+                                target_imgs.shape,
+                                device=target_imgs.device,
+                            ).float()
+                            * 2.0
+                            - 1.0
+                        )
+                        adv_imgs = adv_init + adv_eps * noise
+                    elif perturbation == "fgsm":
+                        adv_imgs = fgsm_attack(model, adv_init, target_lbls, eps=adv_eps)
+                    else:
+                        raise ValueError(
+                            f"unknown perturbation {perturbation!r}; use 'fgsm' or 'noise'"
+                        )
 
                     # 4. Strict projection back onto L_inf ball [target_imgs - adv_eps, target_imgs + adv_eps]
                     adv_imgs = torch.max(torch.min(adv_imgs, target_imgs + adv_eps), target_imgs - adv_eps)
@@ -207,6 +257,8 @@ if __name__ == "__main__":
     parser.add_argument("--save-path", type=str, default="checkpoints/cnn_base_seed42.pt")
     parser.add_argument("--adversarial", action="store_true")
     parser.add_argument("--adv-eps", type=float, default=0.03)
+    parser.add_argument("--augment", action="store_true",
+                        help="appliquer flips + jitter photométrique (baseline augmentation)")
     parser.add_argument("--label-fraction", type=float, default=1.0)
     parser.add_argument("--task-classes", type=int, nargs="*", default=None)
     parser.add_argument("--num-classes", type=int, default=None)
@@ -224,6 +276,7 @@ if __name__ == "__main__":
         save_path=args.save_path,
         adversarial=args.adversarial,
         adv_eps=args.adv_eps,
+        augment=args.augment,
         label_fraction=args.label_fraction,
         task_classes=task_classes,
         num_classes=args.num_classes,

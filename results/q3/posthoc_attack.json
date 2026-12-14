@@ -1,0 +1,25 @@
+{
+  "eps": 0.03,
+  "models": {
+    "S2_CNN_Base": {
+      "robust_accuracy": 0.2139,
+      "T_clean": 0.9272,
+      "T_oracle": 1032.4907,
+      "ece_T1": 0.6741,
+      "ece_Tclean": 0.6828,
+      "ece_Toracle": 0.0456,
+      "nll_T1": 10.2306,
+      "nll_Tclean": 11.0123
+    },
+    "S3_CNN_Adv": {
+      "robust_accuracy": 0.7611,
+      "T_clean": 0.6766,
+      "T_oracle": 1.038,
+      "ece_T1": 0.0802,
+      "ece_Tclean": 0.0915,
+      "ece_Toracle": 0.0846,
+      "nll_T1": 0.6823,
+      "nll_Tclean": 0.7453
+    }
+  }
+}

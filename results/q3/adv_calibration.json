@@ -1,0 +1,59 @@
+{
+  "eps": 0.03,
+  "S2_CNN_Base": {
+    "clean": {
+      "accuracy": 0.9806,
+      "ece": 0.0129,
+      "ece_ci95": [
+        0.0094,
+        0.0275
+      ],
+      "nll": 0.059,
+      "brier": 0.0305,
+      "mean_confidence": 0.9704,
+      "mean_confidence_wrong": 0.7196,
+      "n_wrong": 7
+    },
+    "adv_eps_0.03": {
+      "accuracy": 0.2139,
+      "ece": 0.6741,
+      "ece_ci95": [
+        0.6282,
+        0.7263
+      ],
+      "nll": 10.2306,
+      "brier": 1.4527,
+      "mean_confidence": 0.888,
+      "mean_confidence_wrong": 0.9102,
+      "n_wrong": 283
+    }
+  },
+  "S3_CNN_Adv": {
+    "clean": {
+      "accuracy": 0.9389,
+      "ece": 0.0379,
+      "ece_ci95": [
+        0.0281,
+        0.0623
+      ],
+      "nll": 0.1704,
+      "brier": 0.0914,
+      "mean_confidence": 0.9199,
+      "mean_confidence_wrong": 0.6838,
+      "n_wrong": 22
+    },
+    "adv_eps_0.03": {
+      "accuracy": 0.7611,
+      "ece": 0.0802,
+      "ece_ci95": [
+        0.0612,
+        0.1297
+      ],
+      "nll": 0.6823,
+      "brier": 0.3627,
+      "mean_confidence": 0.7579,
+      "mean_confidence_wrong": 0.6422,
+      "n_wrong": 86
+    }
+  }
+}

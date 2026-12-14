@@ -1,0 +1,72 @@
+{
+  "n": 360,
+  "models": {
+    "S2": {
+      "clean_vs_adv_true_raw": {
+        "mean": 0.4518,
+        "median": 0.2522,
+        "std": 0.4527
+      },
+      "clean_vs_adv_pred_raw": {
+        "mean": 0.8314,
+        "median": 0.9019,
+        "std": 0.1804
+      },
+      "clean_vs_adv_true_centered6x6": {
+        "mean": 0.3886,
+        "median": 0.1089,
+        "std": 0.4349
+      },
+      "clean_vs_adv_pred_centered6x6": {
+        "mean": 0.3242,
+        "median": 0.4844,
+        "std": 0.5162
+      }
+    },
+    "S3": {
+      "clean_vs_adv_true_raw": {
+        "mean": 0.7982,
+        "median": 0.9639,
+        "std": 0.3202
+      },
+      "clean_vs_adv_pred_raw": {
+        "mean": 0.7936,
+        "median": 0.9613,
+        "std": 0.3197
+      },
+      "clean_vs_adv_true_centered6x6": {
+        "mean": 0.7369,
+        "median": 0.9214,
+        "std": 0.3445
+      },
+      "clean_vs_adv_pred_centered6x6": {
+        "mean": 0.6728,
+        "median": 0.9197,
+        "std": 0.4422
+      }
+    }
+  },
+  "inter_model": {
+    "clean_raw": {
+      "mean": 0.9117,
+      "median": 0.9699,
+      "std": 0.1448
+    },
+    "adv_true_raw": {
+      "mean": 0.4298,
+      "median": 0.3216,
+      "std": 0.4333
+    },
+    "clean_centered6x6": {
+      "mean": 0.7726,
+      "median": 0.8579,
+      "std": 0.2389
+    },
+    "adv_true_centered6x6": {
+      "mean": 0.3294,
+      "median": 0.0,
+      "std": 0.4175
+    }
+  },
+  "protocol": "FGSM eps=0.03 on seed-42 test split; Grad-CAM target = true label (adv_true) or attacked argmax (adv_pred); centred6x6 = average-pooled to the native 6x6 grid, mean-centred per map, then cosine"
+}

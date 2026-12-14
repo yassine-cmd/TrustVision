@@ -1,0 +1,33 @@
+{
+  "num_samples": 360,
+  "pairs": {
+    "S2_CNN_Base_vs_S3_CNN_Adv": {
+      "cosine": 0.909,
+      "label": "defense effect (headline)"
+    },
+    "S2_CNN_Base_vs_S2@123": {
+      "cosine": 0.9366,
+      "label": "same S2 recipe, different splits"
+    },
+    "S2_CNN_Base_vs_S2@999": {
+      "cosine": 0.9487,
+      "label": "same S2 recipe, different splits"
+    },
+    "S2@123_vs_S2@999": {
+      "cosine": 0.935,
+      "label": "same S2 recipe, different splits"
+    },
+    "S3_CNN_Adv_vs_S3@123": {
+      "cosine": 0.9155,
+      "label": "same S3 recipe, different splits"
+    },
+    "S3_CNN_Adv_vs_S3@999": {
+      "cosine": 0.8918,
+      "label": "same S3 recipe, different splits"
+    },
+    "S3@123_vs_S3@999": {
+      "cosine": 0.9075,
+      "label": "same S3 recipe, different splits"
+    }
+  }
+}

@@ -1,0 +1,689 @@
+{
+  "protocol": "PGD-10, eps=0.03, alpha=0.0075, random start; examples crafted on the source model and evaluated on the other model",
+  "splits": {
+    "42": {
+      "S2_to_S3": {
+        "accuracy": 0.8722,
+        "macro_f1": 0.8716,
+        "ece": 0.0775,
+        "nll": 0.416,
+        "brier": 0.2163,
+        "accuracy_ci95": [
+          0.8389,
+          0.9056
+        ],
+        "ece_ci95": [
+          0.0544,
+          0.1114
+        ],
+        "per_class": {
+          "crazing": {
+            "precision": 0.875,
+            "recall": 0.9333,
+            "f1": 0.9032,
+            "support": 60
+          },
+          "inclusion": {
+            "precision": 0.7586,
+            "recall": 0.7333,
+            "f1": 0.7458,
+            "support": 60
+          },
+          "patches": {
+            "precision": 0.9375,
+            "recall": 1.0,
+            "f1": 0.9677,
+            "support": 60
+          },
+          "pitted_surface": {
+            "precision": 0.7333,
+            "recall": 0.7333,
+            "f1": 0.7333,
+            "support": 60
+          },
+          "rolled-in_scale": {
+            "precision": 0.9636,
+            "recall": 0.8833,
+            "f1": 0.9217,
+            "support": 60
+          },
+          "scratches": {
+            "precision": 0.9661,
+            "recall": 0.95,
+            "f1": 0.958,
+            "support": 60
+          }
+        },
+        "confusion_matrix": [
+          [
+            56,
+            0,
+            4,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            44,
+            0,
+            15,
+            1,
+            0
+          ],
+          [
+            0,
+            0,
+            60,
+            0,
+            0,
+            0
+          ],
+          [
+            2,
+            11,
+            0,
+            44,
+            1,
+            2
+          ],
+          [
+            6,
+            0,
+            0,
+            1,
+            53,
+            0
+          ],
+          [
+            0,
+            3,
+            0,
+            0,
+            0,
+            57
+          ]
+        ],
+        "mean_confidence": 0.8341,
+        "mean_confidence_wrong": 0.6692,
+        "prediction_histogram": [
+          64,
+          58,
+          64,
+          60,
+          55,
+          59
+        ]
+      },
+      "S3_to_S2": {
+        "accuracy": 0.3444,
+        "macro_f1": 0.3043,
+        "ece": 0.4856,
+        "nll": 5.3338,
+        "brier": 1.1327,
+        "accuracy_ci95": [
+          0.2944,
+          0.3972
+        ],
+        "ece_ci95": [
+          0.4305,
+          0.5364
+        ],
+        "per_class": {
+          "crazing": {
+            "precision": 0.2973,
+            "recall": 0.7333,
+            "f1": 0.4231,
+            "support": 60
+          },
+          "inclusion": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0,
+            "support": 60
+          },
+          "patches": {
+            "precision": 0.541,
+            "recall": 0.55,
+            "f1": 0.5455,
+            "support": 60
+          },
+          "pitted_surface": {
+            "precision": 0.5,
+            "recall": 0.3667,
+            "f1": 0.4231,
+            "support": 60
+          },
+          "rolled-in_scale": {
+            "precision": 0.4107,
+            "recall": 0.3833,
+            "f1": 0.3966,
+            "support": 60
+          },
+          "scratches": {
+            "precision": 0.0435,
+            "recall": 0.0333,
+            "f1": 0.0377,
+            "support": 60
+          }
+        },
+        "confusion_matrix": [
+          [
+            44,
+            0,
+            5,
+            3,
+            7,
+            1
+          ],
+          [
+            8,
+            0,
+            2,
+            8,
+            17,
+            25
+          ],
+          [
+            25,
+            0,
+            33,
+            1,
+            0,
+            1
+          ],
+          [
+            24,
+            3,
+            5,
+            22,
+            1,
+            5
+          ],
+          [
+            23,
+            0,
+            0,
+            2,
+            23,
+            12
+          ],
+          [
+            24,
+            2,
+            16,
+            8,
+            8,
+            2
+          ]
+        ],
+        "mean_confidence": 0.83,
+        "mean_confidence_wrong": 0.8334,
+        "prediction_histogram": [
+          148,
+          5,
+          61,
+          44,
+          56,
+          46
+        ]
+      }
+    },
+    "123": {
+      "S2_to_S3": {
+        "accuracy": 0.9028,
+        "macro_f1": 0.9007,
+        "ece": 0.1106,
+        "nll": 0.3386,
+        "brier": 0.1698,
+        "accuracy_ci95": [
+          0.8722,
+          0.9333
+        ],
+        "ece_ci95": [
+          0.0875,
+          0.1384
+        ],
+        "per_class": {
+          "crazing": {
+            "precision": 0.8806,
+            "recall": 0.9833,
+            "f1": 0.9291,
+            "support": 60
+          },
+          "inclusion": {
+            "precision": 0.8333,
+            "recall": 0.9167,
+            "f1": 0.873,
+            "support": 60
+          },
+          "patches": {
+            "precision": 0.9677,
+            "recall": 1.0,
+            "f1": 0.9836,
+            "support": 60
+          },
+          "pitted_surface": {
+            "precision": 0.875,
+            "recall": 0.7,
+            "f1": 0.7778,
+            "support": 60
+          },
+          "rolled-in_scale": {
+            "precision": 0.8889,
+            "recall": 0.9333,
+            "f1": 0.9106,
+            "support": 60
+          },
+          "scratches": {
+            "precision": 0.9815,
+            "recall": 0.8833,
+            "f1": 0.9298,
+            "support": 60
+          }
+        },
+        "confusion_matrix": [
+          [
+            59,
+            0,
+            1,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            55,
+            0,
+            4,
+            0,
+            1
+          ],
+          [
+            0,
+            0,
+            60,
+            0,
+            0,
+            0
+          ],
+          [
+            4,
+            8,
+            0,
+            42,
+            6,
+            0
+          ],
+          [
+            4,
+            0,
+            0,
+            0,
+            56,
+            0
+          ],
+          [
+            0,
+            3,
+            1,
+            2,
+            1,
+            53
+          ]
+        ],
+        "mean_confidence": 0.7971,
+        "mean_confidence_wrong": 0.551,
+        "prediction_histogram": [
+          67,
+          66,
+          62,
+          48,
+          63,
+          54
+        ]
+      },
+      "S3_to_S2": {
+        "accuracy": 0.2278,
+        "macro_f1": 0.2066,
+        "ece": 0.5941,
+        "nll": 4.7751,
+        "brier": 1.2819,
+        "accuracy_ci95": [
+          0.1861,
+          0.2722
+        ],
+        "ece_ci95": [
+          0.546,
+          0.6435
+        ],
+        "per_class": {
+          "crazing": {
+            "precision": 0.1667,
+            "recall": 0.35,
+            "f1": 0.2258,
+            "support": 60
+          },
+          "inclusion": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0,
+            "support": 60
+          },
+          "patches": {
+            "precision": 0.5781,
+            "recall": 0.6167,
+            "f1": 0.5968,
+            "support": 60
+          },
+          "pitted_surface": {
+            "precision": 0.2857,
+            "recall": 0.2667,
+            "f1": 0.2759,
+            "support": 60
+          },
+          "rolled-in_scale": {
+            "precision": 0.0532,
+            "recall": 0.0833,
+            "f1": 0.0649,
+            "support": 60
+          },
+          "scratches": {
+            "precision": 0.1579,
+            "recall": 0.05,
+            "f1": 0.0759,
+            "support": 60
+          }
+        },
+        "confusion_matrix": [
+          [
+            21,
+            0,
+            4,
+            14,
+            21,
+            0
+          ],
+          [
+            4,
+            0,
+            2,
+            4,
+            46,
+            4
+          ],
+          [
+            16,
+            0,
+            37,
+            7,
+            0,
+            0
+          ],
+          [
+            21,
+            0,
+            5,
+            16,
+            16,
+            2
+          ],
+          [
+            38,
+            1,
+            0,
+            6,
+            5,
+            10
+          ],
+          [
+            26,
+            0,
+            16,
+            9,
+            6,
+            3
+          ]
+        ],
+        "mean_confidence": 0.8204,
+        "mean_confidence_wrong": 0.8283,
+        "prediction_histogram": [
+          126,
+          1,
+          64,
+          56,
+          94,
+          19
+        ]
+      }
+    },
+    "999": {
+      "S2_to_S3": {
+        "accuracy": 0.9361,
+        "macro_f1": 0.9349,
+        "ece": 0.127,
+        "nll": 0.3202,
+        "brier": 0.1511,
+        "accuracy_ci95": [
+          0.9111,
+          0.9611
+        ],
+        "ece_ci95": [
+          0.104,
+          0.1521
+        ],
+        "per_class": {
+          "crazing": {
+            "precision": 0.9833,
+            "recall": 0.9833,
+            "f1": 0.9833,
+            "support": 60
+          },
+          "inclusion": {
+            "precision": 0.9153,
+            "recall": 0.9,
+            "f1": 0.9076,
+            "support": 60
+          },
+          "patches": {
+            "precision": 0.9836,
+            "recall": 1.0,
+            "f1": 0.9917,
+            "support": 60
+          },
+          "pitted_surface": {
+            "precision": 0.8704,
+            "recall": 0.7833,
+            "f1": 0.8246,
+            "support": 60
+          },
+          "rolled-in_scale": {
+            "precision": 0.9231,
+            "recall": 1.0,
+            "f1": 0.96,
+            "support": 60
+          },
+          "scratches": {
+            "precision": 0.9344,
+            "recall": 0.95,
+            "f1": 0.9421,
+            "support": 60
+          }
+        },
+        "confusion_matrix": [
+          [
+            59,
+            0,
+            0,
+            0,
+            1,
+            0
+          ],
+          [
+            0,
+            54,
+            0,
+            6,
+            0,
+            0
+          ],
+          [
+            0,
+            0,
+            60,
+            0,
+            0,
+            0
+          ],
+          [
+            1,
+            3,
+            1,
+            47,
+            4,
+            4
+          ],
+          [
+            0,
+            0,
+            0,
+            0,
+            60,
+            0
+          ],
+          [
+            0,
+            2,
+            0,
+            1,
+            0,
+            57
+          ]
+        ],
+        "mean_confidence": 0.8091,
+        "mean_confidence_wrong": 0.5903,
+        "prediction_histogram": [
+          60,
+          59,
+          61,
+          54,
+          65,
+          61
+        ]
+      },
+      "S3_to_S2": {
+        "accuracy": 0.2472,
+        "macro_f1": 0.2302,
+        "ece": 0.5476,
+        "nll": 4.5169,
+        "brier": 1.2096,
+        "accuracy_ci95": [
+          0.2056,
+          0.2944
+        ],
+        "ece_ci95": [
+          0.502,
+          0.5977
+        ],
+        "per_class": {
+          "crazing": {
+            "precision": 0.2056,
+            "recall": 0.3667,
+            "f1": 0.2635,
+            "support": 60
+          },
+          "inclusion": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0,
+            "support": 60
+          },
+          "patches": {
+            "precision": 0.5303,
+            "recall": 0.5833,
+            "f1": 0.5556,
+            "support": 60
+          },
+          "pitted_surface": {
+            "precision": 0.5185,
+            "recall": 0.4667,
+            "f1": 0.4912,
+            "support": 60
+          },
+          "rolled-in_scale": {
+            "precision": 0.0256,
+            "recall": 0.0333,
+            "f1": 0.029,
+            "support": 60
+          },
+          "scratches": {
+            "precision": 0.0571,
+            "recall": 0.0333,
+            "f1": 0.0421,
+            "support": 60
+          }
+        },
+        "confusion_matrix": [
+          [
+            22,
+            0,
+            1,
+            11,
+            24,
+            2
+          ],
+          [
+            5,
+            0,
+            1,
+            4,
+            39,
+            11
+          ],
+          [
+            19,
+            0,
+            35,
+            0,
+            0,
+            6
+          ],
+          [
+            13,
+            3,
+            2,
+            28,
+            10,
+            4
+          ],
+          [
+            28,
+            15,
+            0,
+            5,
+            2,
+            10
+          ],
+          [
+            20,
+            2,
+            27,
+            6,
+            3,
+            2
+          ]
+        ],
+        "mean_confidence": 0.7938,
+        "mean_confidence_wrong": 0.7948,
+        "prediction_histogram": [
+          107,
+          20,
+          66,
+          54,
+          78,
+          35
+        ]
+      }
+    }
+  }
+}
