@@ -64,7 +64,7 @@ Toutes les métriques ci-dessous sont issues du fichier consolidé [`results/cro
 3. **Audit de confiance & explicabilité (S2)** : Le Temperature Scaling ($T=0.9276$) réduit l'ECE de **0.0129** à **0.0121** (IC 95% `[0.0079 ; 0.0263]`) et la NLL de `0.0590` à `0.0566`. Grad-CAM s'aligne avec l'attention de CLIP à **0.7663** de similarité cosinus (`0.7843` vs Integrated Gradients).
 4. **Défense robuste & stabilité XAI (S3)** : Sous attaque FGSM ($\varepsilon=0.03$), l'entraînement robuste fait passer l'exactitude de 21.11% à **76.11%**. Les explications visuelles restent stables à **0.9090** (stabilité intra-pipeline).
 5. **Apprentissage continu honnête (S4)** : En extension de classes sans identifiant de tâche (3 $\to$ 6 classes), le **Replay seul domine l'hybride EWC + Replay** (93.06% vs 86.39%). La pénalité EWC sur-contraint le petit réseau, un résultat scientifique négatif documenté en toute transparence.
-6. **Sécurité industrielle OOD** : Détection des anomalies hors-distribution (Mahalanobis + Énergie libre) avec une latence CPU mesurée de **13.37 ms** (`6.32 ms` CNN seul) sur [`results/report_artifacts.json`](results/report_artifacts.json), largement sous la contrainte automate (PLC) de 30 ms.
+6. **Sécurité industrielle OOD** : Détection des anomalies hors-distribution (Mahalanobis + Énergie libre) avec une latence CPU mesurée de **13.37 ms** (`6.32 ms` CNN seul), largement sous la contrainte automate (PLC) de 30 ms.
 
 ---
 
@@ -139,7 +139,7 @@ TrustVision/
 │   ├── run_q3_audit.py      # Audit Q3 de base (PGD, bruit, variantes)
 │   ├── run_q3_revision.py   # Attaques fortes, transfert, fréquence, calibration signée, XAI, BatchNorm
 │   └── make_q3_figures.py   # Figures du mini-article
-├── docs/mini article/article/    # Source LaTeX et PDF du mini-article
+├── docs/                    # Documents locaux (article, guides), non versionnés
 ├── src/
 │   ├── clip_attn.py         # Implémentation CLIP & calcul QKV
 │   ├── data.py              # DataLoaders normalisés [0, 1]
@@ -181,6 +181,14 @@ python scripts/make_q3_figures.py                # figures du mini-article
 # stages ciblés : attacks, corruptions, mechanism, xai_attack, bn, variants_multi, aug, transfer, freq_sweep, pgd010, signed_calib
 ```
 
+**Reproduction.** Depuis la racine du dépôt, après `pip install -r requirements.txt` :
+le jeu NEU-CLS est téléchargé automatiquement au premier accès (~27 Mo) ; les
+checkpoints et les 20 JSON de `results/q3/` sont versionnés, donc l'audit et les
+figures se régénèrent sans réentraînement. Chaque stage écrit son propre JSON et
+peut être relancé seul. `pytest -q tests/test_q3_artifacts.py` vérifie les valeurs
+citées dans l'article ; `pytest -q` couvre les 114 tests du projet. Le rapport et
+le mini-article sont conservés localement et ne sont pas publiés sur GitHub.
+
 | Métrique (moyenne sur 3 partitions) | S2 standard | S3 FGSM-AT | Δ |
 |---|---|---|---|
 | Précision propre | 99,07 ± 0,89 % | 94,72 ± 0,84 % | −4,35 pts |
@@ -220,5 +228,5 @@ coûte 0,65 point à S3 : le coût propre est porté par les poids.
   `corruptions.json`, `mechanism.json`, `xai_attack.json`, `bn_recalibration.json`,
   `variants_multiseed.json`, `aug_baseline.json`, `transfer_attack.json`,
   `freq_sweep.json`, `pgd_eps010.json`, `signed_calibration.json`)
-- Source LaTeX et PDF : `docs/mini article/article/`
+- Mini-article IEEE : source LaTeX et PDF conservés localement, non publiés sur GitHub.
 
