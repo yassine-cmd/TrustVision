@@ -1,13 +1,13 @@
-import { TEST_DATASET_PLATES } from './dataset_samples.js';
+import { REAL_DATASET_TEXTURES, TEST_DATASET_PLATES } from './dataset_samples.js';
 
 export const G = Object.freeze({
-  beltY: .82, beltWidth: .84, head: 3.10, drumR: .088, beltSkin: .005,
+  beltY: .82, beltWidth: .80, head: 3.10, drumR: .088, beltSkin: .005,
   encoderR: .040, encoderPpr: 4096, pulseDivider: 3, pixels: 4096, fov: .76,
   plateW: .58, plateL: .68, plateH: .006, eyeZ: -.72, scanZ: 0,
   eyeY: .823, sensorX: .49, lensY: 1.514, lightZ: .32, lightAngle: 26 * Math.PI / 180,
-  pickX: -1.46, pickZ: -2.52, supplyY: .48, carryY: 1.195,
+  pickX: -1.46, pickZ: -2.52, supplyY: .48, carryY: 1.195, cupR: .034,
   rejectZ: 1.66, paddleRest: -.393, stroke: .965, releaseStroke: .852,
-  chuteLip: 1.42, outLip: 3.81, scrapY: .175, outputY: .225,
+  chuteLip: 1.42, outLip: 3.81, scrapY: .52, outputY: .54,
   scrapStop: 2.17, outputStop: 4.35,
 });
 
@@ -17,32 +17,25 @@ export const BAYS = Object.freeze({
   bay3: { id: 'bay3', name: 'Baie 3 : Rebut Refusion Four', z: 2.65, lane: 'scrap', classes: ['Cr', 'In'] },
 });
 
+const BAY_OF_CLASS = Object.fromEntries(Object.values(BAYS).flatMap((bay) => bay.classes.map((code) => [code, bay])));
+
+// The bay follows the decision, never the true label. A plate without a decision
+// stops at the first bay; a rejected plate without a usable class goes to scrap.
 export function assignPlateBay(p) {
   if (p.route === 'pass') {
     p.targetBay = null;
     p.divertZ = null;
     p.lane = 'pass';
-  } else if (['Sc', 'Pa'].includes(p.code)) {
-    p.targetBay = 'bay1';
-    p.divertZ = 0.95;
-    p.lane = 'rework';
-  } else if (['PS', 'RS'].includes(p.code)) {
-    p.targetBay = 'bay2';
-    p.divertZ = 1.80;
-    p.lane = 'tooling';
-  } else if (['Cr', 'In'].includes(p.code)) {
-    p.targetBay = 'bay3';
-    p.divertZ = 2.65;
-    p.lane = 'scrap';
-  } else {
-    p.targetBay = 'bay3';
-    p.divertZ = 2.65;
-    p.lane = 'scrap';
+    return;
   }
+  const bay = p.route ? BAY_OF_CLASS[p.result?.predictedClass] ?? BAYS.bay3 : null;
+  p.targetBay = bay?.id ?? null;
+  p.divertZ = bay?.z ?? BAYS.bay1.z;
+  p.lane = bay?.lane ?? null;
 }
 
 export const CLASSES = Object.freeze({
-  OK: 'Surface saine (Conforme)', Cr: 'Faïençage', In: 'Inclusions', Pa: 'Incrustations (Patches)',
+  OK: 'Plaque témoin', Cr: 'Faïençage', In: 'Inclusions', Pa: 'Incrustations (Patches)',
   PS: 'Surfaces piquées', RS: 'Calamine incrustée', Sc: 'Rayures de laminage',
 });
 export const NEU = ['Cr', 'In', 'Pa', 'PS', 'RS', 'Sc'];
@@ -51,6 +44,10 @@ export const BELT_PERIMETER = 4 * G.head + 2 * Math.PI * G.drumR;
 export const STEP = 1 / 120;
 export const X_CHAIN = { fixed: -1.59, base: 1.851, radius: .09, travel: 1.59, lead: .11 };
 export const Y_CHAIN = { fixed: -.045, base: 0, radius: .048, travel: .76, lead: .065 };
+// Telescopic picker: rail ends and runner-block heights. The mast is fixed to the carriage; the
+// slide moves half as fast as the cups (2:1 belt); block heights are measured on their own stage.
+export const STAGE = Object.freeze({ mastRail: [1.04, 1.72], liftBlocks: [.170, .490], headRail: [.115, .785], headBlocks: [.450, .750] });
+export const slideHeight = (cupY) => (cupY + G.carryY) / 2;
 export const zCarrierPosition = (cupY) => G.carryY - cupY;
 export const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 export const lerp = (a, b, t) => a + (b - a) * t;
@@ -91,8 +88,22 @@ export function carrierPose(chain, moving, s) {
   return { x: bend - radius * (a - Math.PI), y: base + 2 * radius, angle: Math.PI };
 }
 
-export const rejectRollerX = [.475, .565, .655, .745, .835, .925, 1.015, 1.105, 1.195, 1.285, 1.375];
-export const outRollerZ = [3.168, 3.258, 3.348, 3.438, 3.528, 3.618, 3.708, 3.798];
+// The first roller clears the conveyor side rail; a transfer plate bridges the gap.
+// The last roller of each guide is the one the plates tip over (chuteLip, outLip).
+export const rejectRollerX = Array.from({ length: 11 }, (_, i) => .545 + i * (G.chuteLip - .545) / 10);
+// The first roller clears the belt where it wraps around the head drum.
+export const outRollerZ = Array.from({ length: 8 }, (_, i) => 3.203 + i * (G.outLip - 3.203) / 7);
+
+// Scissor lift, seen from the side and measured from the table centre. The left pins are
+// fixed, the right ends roll, and both arms share a hinge at mid-length, so the deck stays level.
+export const LIFT = Object.freeze({ arm: .68, pivotX: -.32, baseY: .065, deckDrop: .070, ramX: .36, ramY: .085,
+  barrel: .335, rod: .30 });
+export function scissorPose(deckY) {
+  const rise = deckY - LIFT.deckDrop - LIFT.baseY, run = Math.sqrt(LIFT.arm ** 2 - rise ** 2);
+  const hinge = { x: LIFT.pivotX + run / 2, y: LIFT.baseY + rise / 2 };
+  const dx = hinge.x - LIFT.ramX, dy = hinge.y - LIFT.ramY;
+  return { rise, run, angle: Math.atan2(rise, run), hinge, ram: Math.hypot(dx, dy), ramAngle: Math.atan2(-dx, dy) };
+}
 
 export function support(kind, q) {
   const [flat, tangent, grade] = kind === 'chute' ? [.74, 1.12, .226] : [G.head, 3.41, .167];
@@ -106,6 +117,15 @@ const half = G.plateH / 2;
 const INFEED_CODES = ['Pa', 'OK', 'In', 'PS', 'OK', 'Cr', 'RS', 'OK', 'Sc', 'PS', 'OK', 'Cr', 'OK', 'RS', 'Pa', 'OK', 'In', 'Sc'];
 const GRAVITY = 9.81;
 const BRAKE = 2.45;
+const ROLLING = .02; // resistance of a flat steel plate on free ball-bearing rollers
+const FRICTION = .45; // steel sliding on steel, or on the rubber belt
+
+// Free plate on the guides: gravity along the slope, rolling resistance, and the part still on the stopped belt.
+function guideAcceleration(kind, q) {
+  const { slope } = support(kind, q);
+  const dragged = kind === 'chute' ? clamp((G.beltWidth / 2 - q) / G.plateW + .5, 0, 1) : 0;
+  return -GRAVITY * (slope + ROLLING + (FRICTION - ROLLING) * dragged) / (1 + slope * slope);
+}
 
 function plate(id, code, x, y, z, state) {
   const p = { id, code, x, y, z, angle: 0, vx: 0, vy: 0, vz: 0, state, route: null,
@@ -170,6 +190,8 @@ export class Machine {
       p.datasetSample = s;
       return p;
     }).reverse();
+    this.stackSize = this.inventory.length;
+    this.tableY = G.supplyY;
 
     this.plates = [reference, ...staging, ...this.inventory.slice().reverse()];
     this.plates.forEach(assignPlateBay);
@@ -179,13 +201,16 @@ export class Machine {
     if (!Object.hasOwn(CLASSES, code)) return false;
     const next = this.inventory.slice().reverse().find((p) => p !== this.head.plate && !p.manual);
     if (!next) return false;
+    const samples = REAL_DATASET_TEXTURES[code];
     next.code = code;
+    next.datasetSample = samples[next.id % samples.length];
     next.manual = true;
     return true;
   }
 
   get count() { return Math.floor(this.distance / (LINE_PITCH / G.pulseDivider)); }
   get review() { return this.plates.find((p) => p.state === 'belt' && p.route === 'review' && Math.abs(p.z - (p.divertZ ?? G.rejectZ)) < .001 && this.speed === 0); }
+  get ejecting() { return Object.values(this.actuators).some((a) => a.phase !== 'home'); }
   get moving() { return this.plates.some((p) => p.state !== 'settled'); }
 
   resolve(id, result) {
@@ -195,7 +220,7 @@ export class Machine {
     p.route = result.disposition;
     this.lastResult = result;
     assignPlateBay(p);
-    this.log.unshift({ plate: p.id, captureId: id, result, time: this.time });
+    this.log.unshift({ item: p, captureId: id, time: this.time });
     return true;
   }
 
@@ -204,7 +229,8 @@ export class Machine {
     if (!p) return false;
     p.route = 'reject';
     assignPlateBay(p);
-    this.note = `Tôle #${p.id} aiguillée vers le rebut par l'opérateur`;
+    const bay = Object.values(BAYS).findIndex((b) => b.z === p.divertZ) + 1;
+    this.note = `Tôle #${p.id} envoyée en baie ${bay} par l'opérateur`;
     return true;
   }
 
@@ -213,7 +239,7 @@ export class Machine {
     if (!p) return false;
     p.route = 'pass';
     assignPlateBay(p);
-    this.note = `Tôle #${p.id} validée conforme par l'opérateur`;
+    this.note = `Tôle #${p.id} validée par l'opérateur`;
     return true;
   }
 
@@ -232,15 +258,14 @@ export class Machine {
       }
     }
     const room = minRoom;
-    const anyActuatorActive = Object.values(this.actuators).some(a => a.phase !== 'home');
     const interlocked = ['wait', 'place', 'vent'].includes(this.head.phase) ||
-      (this.head.phase === 'raise' && this.head.cupY < G.beltY + .05) || anyActuatorActive;
+      (this.head.phase === 'raise' && this.head.cupY < G.beltY + .05) || this.ejecting;
     const demand = this.moving && !interlocked ? Math.min(this.targetSpeed, Math.sqrt(2 * BRAKE * room)) : 0;
     const vNext = approach(this.speed, demand, dt * (demand < this.speed ? BRAKE : 1.75));
     const d = Math.min(room, (this.speed + vNext) * .5 * dt);
     this.speed = d >= room ? 0 : vNext;
     this.distance += d;
-    this.note = interlocked ? (this.actuator.phase !== 'home' ? 'Verrouillage éjecteur' : 'Verrouillage alimentation') : '';
+    this.note = interlocked ? (this.ejecting ? 'Verrouillage éjecteur' : 'Verrouillage alimentation') : '';
     this.eye = null;
 
     for (const p of this.plates) {
@@ -286,8 +311,8 @@ export class Machine {
     for (const r of this.rollers) {
       const reject = r.kind === 'chute';
       const p = this.plates.find((p) => reject
-        ? (p.state === 'pushing' || p.state === 'chute') && Math.abs(r.z - p.z) < 0.35 && Math.abs(r.q - p.x) < G.plateW * .47
-        : p.state === 'runout' && Math.abs(r.q - p.z) < G.plateL * .47);
+        ? ['pushing', 'chute', 'fall'].includes(p.state) && p.lane !== 'pass' && Math.abs(r.z - p.z) < 0.35 && Math.abs(r.q - p.x) < G.plateW * .47
+        : (p.state === 'runout' || (p.state === 'fall' && p.lane === 'pass')) && Math.abs(r.q - p.z) < G.plateL * .47);
       r.prev = r.angle;
       r.velocity = p ? (reject ? -p.vx : p.vz) / .026 : r.velocity * Math.exp(-4.5 * dt);
       r.angle += r.velocity * dt;
@@ -322,18 +347,37 @@ export class Machine {
     const h = this.head;
     const clear = !this.plates.some((p) => p.state === 'belt' && Math.abs(p.z - G.pickZ) < G.plateL + .18);
     const go = (phase) => { h.phase = phase; h.t = 0; };
+    // Once the picker is clear, the lift rises by one plate: every pick happens at the same height.
+    const target = G.supplyY + (this.stackSize - this.inventory.length) * G.plateH;
+    if (this.tableY !== target && !['lower', 'seal', 'lift'].includes(h.phase)) {
+      this.tableY = approach(this.tableY, target, .02 * dt);
+      this.inventory.forEach((p, i) => { p.y = p.prev.y = this.tableY + half + i * G.plateH; });
+    }
     if (h.phase === 'home') {
       if (this.inventory.length && clear) { h.plate = this.inventory.at(-1); go('lower'); }
       return;
     }
     if (h.phase === 'wait') {
-      if (this.speed < 1e-6 && clear && this.actuator.phase === 'home') go('place');
+      // An ejection also stops the belt, so the picker can place the next plate meanwhile.
+      if (this.speed < 1e-6 && clear) go('place');
       return;
     }
-    const phases = { lower: .48, seal: .12, lift: .48, traverse: 1.15, place: .49, vent: .10, raise: .39, return: 1.05 };
-    h.t = Math.min(1, h.t + dt / phases[h.phase]);
+    // Durations keep the plate under 1 g of extra load, so the four cups hold it with margin.
+    const phases = { lower: .56, seal: .12, lift: .62, traverse: 1.15, place: .55, vent: .10, raise: .48, return: 1.05 };
+    // The gantry crosses faster on a faster line; vertical moves keep their own pace.
+    const pace = ['traverse', 'return'].includes(h.phase) ? clamp(this.targetSpeed / .8, .6, 1.2) : 1;
+    h.t = Math.min(1, h.t + dt * pace / phases[h.phase]);
     const f = ease(h.t), done = h.t === 1;
-    const contactY = G.supplyY + this.inventory.length * G.plateH;
+    // The crossing starts once the cups are clear of the posts and guides (60 % of the
+    // vertical move); the rest of that move finishes on the way.
+    const clearOff = h.t >= .6;
+    if (h.tail) {
+      h.tail.t = Math.min(1, h.tail.t + dt / h.tail.time);
+      h.cupY = lerp(h.tail.from, G.carryY, ease(h.tail.t));
+      if (h.tail.t === 1) h.tail = null;
+    }
+    const cross = (phase, from) => { h.tail = { from, t: h.t, time: phases[h.phase] }; go(phase); };
+    const contactY = this.tableY + this.inventory.length * G.plateH;
     if (h.phase === 'lower') {
       h.cupY = lerp(G.carryY, contactY, f);
       if (done) go('seal');
@@ -341,7 +385,7 @@ export class Machine {
       if (done) { h.plate.state = 'gripped'; h.sealY = contactY; this.inventory.pop(); go('lift'); }
     } else if (h.phase === 'lift') {
       h.cupY = lerp(h.sealY, G.carryY, f);
-      if (done) go('traverse');
+      if (clearOff) cross('traverse', h.sealY);
     } else if (h.phase === 'traverse') {
       h.x = lerp(G.pickX, 0, f);
       if (done) go('wait');
@@ -352,7 +396,7 @@ export class Machine {
       if (done) { h.plate.state = 'belt'; h.plate = null; go('raise'); }
     } else if (h.phase === 'raise') {
       h.cupY = lerp(G.beltY + G.plateH, G.carryY, f);
-      if (done) go('return');
+      if (clearOff) cross('return', G.beltY + G.plateH);
     } else if (h.phase === 'return') {
       h.x = lerp(0, G.pickX, f);
       if (done) go('home');
@@ -368,18 +412,19 @@ export class Machine {
       const a = this.actuators[bayKey];
       a.prevStroke = a.stroke;
       if (a.phase === 'home') continue;
-      const duration = a.phase === 'extend' ? .62 : a.phase === 'dwell' ? .08 : .55;
+      const duration = a.phase === 'extend' ? 1.3 : a.phase === 'dwell' ? .08 : 1.25;
       a.t = Math.min(1, a.t + dt / duration);
       if (a.phase === 'extend') {
         const before = a.stroke;
         a.stroke = G.stroke * ease(a.t);
         const p = a.plate;
         const face = G.paddleRest + a.stroke;
-        if (p && face >= p.x - G.plateW / 2) {
+        if (p && (p.state === 'pushing' || face >= p.x - G.plateW / 2)) {
+          // The paddle only pushes. When it brakes harder than friction slows the plate, the plate runs ahead.
           p.state = 'pushing';
-          p.x = face + G.plateW / 2;
           p.z = a.z;
-          p.vx = (a.stroke - before) / dt;
+          p.vx = Math.max((a.stroke - before) / dt, p.vx + guideAcceleration('chute', p.x) * dt);
+          p.x = Math.max(face + G.plateW / 2, p.x + p.vx * dt);
           this.onSupport(p, 'chute', p.x);
           if (a.stroke >= G.releaseStroke) { p.state = 'chute'; a.plate = null; }
         }
@@ -391,7 +436,7 @@ export class Machine {
         if (a.t === 1) { a.phase = 'home'; a.t = 0; }
       }
     }
-    this.actuator = this.actuators.bay2;
+    this.actuator = Object.values(this.actuators).find((a) => a.phase !== 'home') ?? this.actuators.bay2;
   }
 
   onSupport(p, kind, q) {
@@ -403,57 +448,80 @@ export class Machine {
   tickGuide(p, dt) {
     const reject = p.state === 'chute';
     const q = reject ? 'x' : 'z', v = reject ? 'vx' : 'vz';
-    const s = support(p.state, p[q]);
-    const acc = -GRAVITY * s.slope / (1 + s.slope * s.slope) - .065;
-    p[v] = Math.max(.06, p[v] + acc * dt);
+    p[v] = Math.max(.06, p[v] + guideAcceleration(p.state, p[q]) * dt);
     p[q] += p[v] * dt;
     this.onSupport(p, p.state, p[q]);
     if (p[q] >= (reject ? G.chuteLip : G.outLip)) {
-      p.vy = p[v] * support(p.state, p[q]).slope;
-      p.lane = reject ? 'reject' : 'pass';
+      // From here the plate pivots on the last roller: s is the overhang of its centre along
+      // the plate, slide its speed along the plate, spin its angular speed.
+      const lip = support(p.state, reject ? G.chuteLip : G.outLip);
+      p.angle = lip.angle;
+      p.s = (p[q] - (reject ? G.chuteLip : G.outLip) + half * Math.sin(p.angle)) / Math.cos(p.angle);
+      p.slide = p[v] / Math.cos(p.angle);
+      p.spin = 0;
+      p.nose = false;
+      if (!reject) p.lane = 'pass';
       p.state = 'fall';
     }
   }
 
   tickCatch(p, dt) {
-    const reject = ['bay1', 'bay2', 'bay3', 'rework', 'tooling', 'scrap', 'reject'].includes(p.lane);
+    const reject = p.lane !== 'pass';
     const extent = (reject ? G.plateW : G.plateL) / 2;
     const q = reject ? 'x' : 'z', v = reject ? 'vx' : 'vz';
     const stop = reject ? G.scrapStop : G.outputStop;
-    const shelf = (reject ? G.scrapY : G.outputY) + ((this.output[p.lane] || []).length) * G.plateH;
+    const shelf = (reject ? G.scrapY : G.outputY) + this.output[p.lane].length * G.plateH;
+    if (p.state === 'fall' && p.s < extent) {
+      const lip = reject ? G.chuteLip : G.outLip;
+      const lipY = support(reject ? 'chute' : 'runout', lip).h;
+      const inertia = (4 * extent * extent + G.plateH ** 2) / 12; // per kilogram, about the centre
+      const reach = p.s + extent, drop = shelf - lipY;
+      if (!p.nose) {
+        // Rigid plate turning on the roller and sliding over it.
+        const c = Math.cos(p.angle), sn = Math.sin(p.angle);
+        const turn = (-GRAVITY * p.s * c - 2 * p.s * p.slide * p.spin) / (inertia + p.s * p.s);
+        p.slide += (-GRAVITY * (sn + ROLLING * c) + p.s * p.spin * p.spin) * dt;
+        p.spin += turn * dt;
+        p.angle += p.spin * dt;
+        p.s += p.slide * dt;
+        if ((p.s + extent) * Math.sin(p.angle) <= drop) {
+          // The nose stops dead vertically; friction during that shock costs a little speed.
+          const share = (inertia + p.s * p.s) / (reach * reach);
+          p.slide = Math.max(0, p.slide - FRICTION * share * Math.abs(p.spin) * reach);
+          p.nose = true;
+        }
+      } else {
+        // Nose on the stack, tail on the roller: the plate slides down between the two.
+        p.slide = Math.max(.06, p.slide - GRAVITY * (drop * extent / (reach * reach) + FRICTION * p.s / reach) * dt);
+        p.s += p.slide * dt;
+      }
+      if (p.nose) p.angle = Math.asin(clamp(drop / (p.s + extent), -1, 0));
+      const c = Math.cos(p.angle), sn = Math.sin(p.angle), old = p[q];
+      p[q] = lip + p.s * c - half * sn;
+      p.y = lipY + p.s * sn + half * c;
+      p[v] = (p[q] - old) / dt;
+      p.vy = p.slide * sn + p.s * p.spin * c;
+      if (p.s >= extent && p.nose) { p.state = 'landing'; p.spin = 0; p[v] = p.slide * c; }
+      return;
+    }
     p[q] += p[v] * dt;
     if (p[q] >= stop) { p[q] = stop; p[v] = 0; }
     if (p.state === 'fall') {
-      const lip = reject ? G.chuteLip : G.outLip;
-      const tail = p[q] - extent * Math.cos(p.angle);
-      if (tail < lip) {
-        // Natural fulcrum tipping over the support lip:
-        // The bottom surface rests on the last roller lip until the tail completely slides off.
-        const s = support(reject ? 'chute' : 'runout', lip);
-        const overhang = p[q] - lip;
-        const maxOverhang = extent * Math.cos(s.angle);
-        const prog = clamp(overhang / maxOverhang, 0, 1);
-        const f = prog * prog * (3 - 2 * prog);
-        const dropAngle = reject ? -.30 : -.26;
-        p.angle = s.angle + (dropAngle - s.angle) * f;
-        p.y = s.h + half / Math.cos(p.angle) + overhang * Math.tan(p.angle);
-        p.vy = p[v] * Math.tan(p.angle);
-      } else {
-        p.y += dt * (p.vy - .5 * GRAVITY * dt);
-        p.vy -= GRAVITY * dt;
-        p.angle = Math.max(-.30, p.angle - .18 * dt);
-        const base = shelf + Math.abs(Math.sin(p.angle)) * extent + half * Math.cos(p.angle);
-        if (p.y <= base) { p.y = base; p.vy = 0; p.state = 'landing'; }
-      }
+      p.y += dt * (p.vy - .5 * GRAVITY * dt);
+      p.vy -= GRAVITY * dt;
+      p.angle += p.spin * dt;
+      const base = shelf + Math.abs(Math.sin(p.angle)) * extent + half * Math.cos(p.angle);
+      if (p.y <= base) { p.y = base; p.vy = p.spin = 0; p.state = 'landing'; }
     } else {
-      p.angle = approach(p.angle, 0, dt * 1.65);
-      p.vx = approach(p.vx, 0, dt * 4.5);
-      p.vz = approach(p.vz, 0, dt * 4.5);
+      // The nose is down: the plate turns about it under its own weight, like a falling hinged slab.
+      p.spin += 1.5 * GRAVITY / (2 * extent) * Math.cos(p.angle) * dt;
+      p.angle = approach(p.angle, 0, p.spin * dt);
+      p[v] = approach(p[v], 0, dt * FRICTION * GRAVITY);
       p.y = shelf + Math.abs(Math.sin(p.angle)) * extent + half * Math.cos(p.angle);
       if (!p.angle && !p[v]) {
         p.state = 'settled';
-        if (this.output[p.lane]) this.output[p.lane].push(p);
-        if (p.lane !== 'pass' && p.lane !== 'reject') this.output.reject.push(p);
+        this.output[p.lane].push(p);
+        if (reject) this.output.reject.push(p);
       }
     }
   }

@@ -97,9 +97,9 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 .boot.error .boot-indicator { border-radius: 3px; background: var(--warm); animation: none; transform: rotate(45deg); width: 10px; height: 10px; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.view-nav { display: flex; align-items: center; min-width: 0; gap: 5px; padding: 0 21px; border-top: 1px solid #3b4348; background: #171d20; overflow: auto hidden; scrollbar-width: thin; }
+.view-nav { display: flex; align-items: center; min-width: 0; gap: 2px; padding: 0 12px; border-top: 1px solid #3b4348; background: #171d20; overflow: auto hidden; scrollbar-width: thin; }
 .view-nav-label { flex: 0 0 auto; font-size: 10px; letter-spacing: .12em; color: #8a999d; padding-right: 10px; border-right: 1px solid #333d41; margin: 0 6px 0 1px; }
-.view-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; flex: 0 1 auto; min-width: max-content; min-height: 34px; border: 1px solid transparent; border-radius: 4px; color: #a5b0b3; background: transparent; padding: 0 13px; font-size: 12px; font-weight: 580; white-space: nowrap; transition: color .17s ease, background .17s ease, border-color .17s ease; }
+.view-button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; flex: 0 1 auto; min-width: max-content; min-height: 34px; border: 1px solid transparent; border-radius: 4px; color: #a5b0b3; background: transparent; padding: 0 9px; font-size: 11.5px; font-weight: 580; white-space: nowrap; transition: color .17s ease, background .17s ease, border-color .17s ease; }
 .view-button .icon { width: 16px; height: 16px; }
 .view-button:hover { color: var(--ink); background: #232b30; }
 .view-button[aria-pressed="true"] { color: #ffd09c; background: #33291f; border-color: #715034; }
@@ -266,14 +266,18 @@ dialog p.connection-error { font-size: 11px; margin: 8px 0 0; color: var(--warm)
   .wordmark { font-size: 19px; }
   .brand-caption { font-size: 7px; }
   .top-actions { gap: 8px; }
-  .mode-indicator { font-size: 9px; gap: 6px; }
+  .mode-indicator { font-size: 9px; gap: 6px; white-space: normal; max-width: 92px; }
   .mode-indicator i { width: 5px; height: 5px; }
   .connect { min-height: 30px; padding: 5px 6px; font-size: 10px; }
   .connect .icon { display: none; }
   .stage-index { display: none; }
   .stage-heading p { font-size: 11px; }
   .view-nav-label { display: none; }
-  .view-nav { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); padding-inline: 6px; gap: 2px; }
+  .stage-column { grid-template-rows: minmax(0, 1fr) auto; }
+  .view-nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 6px; gap: 2px; }
+  .return-gradio-btn { padding: 6px 9px !important; }
+  .return-gradio-btn span, .stage-help { display: none !important; }
+  .stage-bottom { justify-content: flex-end; }
   .view-button { flex-direction: column; font-size: 10px; min-width: 0; min-height: 38px; padding-inline: 2px; gap: 3px; }
   .view-button .icon { width: 12px; height: 12px; }
   .transport { gap: 9px; padding: 7px 11px; }

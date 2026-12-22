@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Machine, STEP, G, BELT_PERIMETER, beltPose, shaftAngles, carrierLength,
-  carrierPose, X_CHAIN, Y_CHAIN, zCarrierPosition, support, LINE_PITCH } from '../src/scene/mechanics.js';
-import { ModelBridge, demoResult, validateResult } from '../src/bridge.js';
+import { Machine, STEP, G, BAYS, outRollerZ, rejectRollerX, BELT_PERIMETER, beltPose, shaftAngles, carrierLength,
+  carrierPose, scissorPose, slideHeight, LIFT, STAGE, X_CHAIN, Y_CHAIN, zCarrierPosition, support, LINE_PITCH } from '../src/scene/mechanics.js';
+import { REAL_DATASET_TEXTURES, TEST_DATASET_PLATES } from '../src/scene/dataset_samples.js';
+import { ModelBridge, TAU_GATE, storedResult, validateResult } from '../src/bridge.js';
+
+// Plate 2 waits for its test; every other plate passes so it never blocks the belt.
+function lineHoldingPlate2() {
+  const m = new Machine((cap) => { if (cap.plate.id !== 2) m.resolve(cap.id, { disposition: 'pass' }); });
+  for (let i = 0; i < 1200; i++) m.step();
+  return [m, m.plates.find((p) => p.id === 2)];
+}
+const reject = (captureId, predictedClass) => ({ captureId, predictedClass, disposition: 'reject' });
 
 function close(a, b, e = 1e-7) { assert.ok(Math.abs(a - b) < e, `${a} differs from ${b}`); }
 
@@ -58,27 +67,27 @@ test('optics datum keeps the bars aimed at the sheet and encoder pitch independe
 });
 
 test('a pending decision stops at the index; a review requires explicit routing', () => {
-  const m = new Machine();
-  for (let i = 0; i < 1200; i++) m.step();
-  const held = m.plates.find((p) => p.id === 2);
+  const [m, held] = lineHoldingPlate2();
   assert.equal(m.speed, 0);
-  close(held.z, held.divertZ ?? G.rejectZ);
+  close(held.z, BAYS.bay1.z);
   assert.equal(m.actuator.phase, 'home');
   assert.equal(m.resolve('wrong:2', { disposition: 'pass' }), false);
   assert.equal(m.resolve(held.capture.id, { disposition: 'review' }), true);
+  for (let i = 0; i < 600; i++) m.step();
+  close(held.z, BAYS.bay3.z);
   assert.equal(m.review, held);
   assert.equal(m.routeToReject(), true);
   for (let i = 0; i < 550; i++) m.step();
   assert.equal(held.state, 'settled');
-  assert.equal(held.lane, 'reject');
+  assert.equal(held.lane, 'scrap');
 });
 
 test('a reviewed plate routed to pass resets lane, bypasses ejector, and rolls down outfeed to pass stack', () => {
-  const m = new Machine();
-  for (let i = 0; i < 1200; i++) m.step();
-  const held = m.plates.find((p) => p.id === 2);
+  const [m, held] = lineHoldingPlate2();
   assert.equal(m.speed, 0);
   assert.equal(m.resolve(held.capture.id, { disposition: 'review' }), true);
+  for (let i = 0; i < 600; i++) m.step();
+  close(held.z, BAYS.bay3.z);
   assert.equal(m.review, held);
   assert.equal(m.routeToPass(), true);
   assert.equal(held.route, 'pass');
@@ -93,7 +102,7 @@ test('a reviewed plate routed to pass resets lane, bypasses ejector, and rolls d
 
 test('one fixed axis pose drives pickup and one cylinder pose drives contact throughout the batch', () => {
   for (const speed of [.25, .8, 1.2]) {
-    const m = new Machine((cap) => m.resolve(cap.id, demoResult(cap.plate.code, cap.id)));
+    const m = new Machine((cap) => m.resolve(cap.id, cap.plate.code === 'OK' ? { captureId: cap.id, disposition: 'pass' } : reject(cap.id, cap.plate.code)));
     m.targetSpeed = speed;
     let gripped = 0, pushed = 0, fell = 0;
     for (let ii = 0; ii < 29000 && m.moving; ii++) {
@@ -103,12 +112,13 @@ test('one fixed axis pose drives pickup and one cylinder pose drives contact thr
           close(p.x, m.head.x); close(p.y + G.plateH / 2, m.head.cupY); gripped++;
         }
         if (p.state === 'pushing') {
-          const act = m.actuators ? m.actuators[p.targetBay] : m.actuator;
-          close(p.x - G.plateW / 2, G.paddleRest + act.stroke);
+          const act = m.actuators[p.targetBay];
+          const ahead = p.x - G.plateW / 2 - G.paddleRest - act.stroke;
+          assert.ok(ahead > -1e-9 && ahead < .05, 'the paddle pushes the plate and never enters it');
           close(p.z, p.divertZ ?? G.rejectZ); close(m.speed, 0); pushed++;
         }
         if (p.state === 'chute') {
-          assert.ok(p.x - G.plateW / 2 >= G.paddleRest + m.actuator.stroke - .00001);
+          assert.ok(p.x - G.plateW / 2 >= G.paddleRest + m.actuators[p.targetBay].stroke - .00001);
           close(p.angle, support('chute', p.x).angle);
         }
         if (p.state === 'fall') fell++;
@@ -122,29 +132,169 @@ test('one fixed axis pose drives pickup and one cylinder pose drives contact thr
     assert.equal(m.output.pass.length + m.output.reject.length, m.plates.length);
     assert.equal(m.inventory.length, 0);
     assert.equal(m.moving, false);
-    for (const [name, y] of [['pass', G.outputY], ['reject', G.scrapY]]) {
+    for (const [name, y] of [['pass', G.outputY], ['rework', G.scrapY], ['tooling', G.scrapY], ['scrap', G.scrapY]]) {
+      assert.ok(m.output[name].length > 0);
       m.output[name].forEach((p, i) => close(p.y, y + (i + .5) * G.plateH));
     }
   }
 });
 
-test('model hook never sees the synthetic class and never inherits a demo prediction', async () => {
-  const bridge = new ModelBridge();
-  const payload = { captureId: '1:2', imageDataUrl: 'data:image/png;base64,AA' };
-  const defaultResult = await bridge.inspect(payload, 'Sc');
-  assert.equal(defaultResult.source, 'scripted');
-  assert.equal(defaultResult.confidence, null);
-  bridge.onInspect = async (request) => {
-    assert.equal(Object.hasOwn(request, 'groundTruth'), false);
-    return { captureId: request.captureId, predictedClass: 'In', confidence: .4, disposition: 'pass' };
+test('the bay follows the predicted class, never the true label', () => {
+  for (const [truth, predicted, lane] of [['Sc', 'Cr', 'scrap'], ['Cr', 'Sc', 'rework'], ['PS', 'In', 'scrap'], ['Pa', 'RS', 'tooling']]) {
+    const [m, p] = lineHoldingPlate2();
+    p.code = truth;
+    assert.equal(p.targetBay, null, 'no bay before a decision');
+    assert.equal(m.resolve(p.capture.id, reject(p.capture.id, predicted)), true);
+    for (let i = 0; i < 1500 && p.state !== 'settled'; i++) m.step();
+    assert.equal(p.state, 'settled');
+    assert.equal(p.lane, lane);
+  }
+});
+
+test('a queued plate changes its image together with its class', () => {
+  const m = new Machine();
+  assert.equal(m.queue('Cr'), true);
+  const p = m.plates.find((item) => item.manual);
+  assert.equal(p.code, 'Cr');
+  assert.equal(p.datasetSample.gt_code, 'Cr');
+  assert.equal(m.queue('unknown'), false);
+});
+
+test('a plate leaving a chute obeys gravity: no gained energy, no hard landing', () => {
+  const m = new Machine((cap) => m.resolve(cap.id, cap.plate.code === 'OK' ? { disposition: 'pass' } : reject(cap.id, cap.plate.code)));
+  const seen = new Map();
+  while (m.moving && m.time < 400) {
+    m.step(STEP);
+    for (const p of m.plates) {
+      if (!['fall', 'landing', 'settled'].includes(p.state)) continue;
+      const speed = Math.hypot(p.x - p.prev.x, p.y - p.prev.y, p.z - p.prev.z) / STEP;
+      const energy = 9.81 * p.y + (p.state === 'settled' ? 0 : speed ** 2 / 2);
+      const last = seen.get(p.id);
+      if (last) assert.ok(energy < last.energy + .06, `plate ${p.id} gained energy while ${p.state}`);
+      seen.set(p.id, { energy: Math.min(energy, last?.energy ?? Infinity), tilt: Math.min(p.angle, last?.tilt ?? 0) });
+    }
+  }
+  assert.equal(seen.size, m.plates.length);
+  for (const { tilt } of seen.values()) assert.ok(tilt < -.20 && tilt > -.40, `tilt ${tilt}`);
+});
+
+test('the telescopic stages stay on their rails over the whole stroke', () => {
+  const inside = (y, [low, high]) => y - .028 >= low && y + .028 <= high;
+  const pick = G.supplyY + new Machine().stackSize * G.plateH;
+  for (let cup = pick; cup <= G.carryY + 1e-9; cup += .005) {
+    const slide = slideHeight(cup);
+    for (const y of STAGE.liftBlocks) assert.ok(inside(slide + y, STAGE.mastRail), `slide block at cup ${cup}`);
+    for (const y of STAGE.headBlocks) assert.ok(inside(cup + y - slide, STAGE.headRail), `head block at cup ${cup}`);
+  }
+});
+
+test('a faster line finishes the batch sooner', () => {
+  const run = (speed) => {
+    const m = new Machine((cap) => m.resolve(cap.id, cap.plate.code === 'OK' ? { disposition: 'pass' } : reject(cap.id, cap.plate.code)));
+    m.targetSpeed = speed;
+    while (m.moving && m.time < 400) m.step(STEP);
+    assert.equal(m.moving, false);
+    return m.time;
   };
-  const real = await bridge.inspect(payload, 'Sc');
-  assert.equal(real.source, 'hook');
-  assert.equal(real.predictedClass, 'In');
-  assert.equal(real.disposition, 'pass');
-  bridge.onInspect = () => ({ captureId: 'unrelated', disposition: 'pass' });
-  const failed = await bridge.inspect(payload, 'Sc');
-  assert.equal(failed.source, 'error');
-  assert.equal(failed.disposition, 'review');
-  assert.throws(() => validateResult({ captureId: '1:2', disposition: 'pass', predictedClass: 'not-a-class' }, '1:2'));
+  // Small gain above .8 m/s: stops, picks and ejections take most of the cycle.
+  assert.ok(run(1.2) < run(.8) * .98);
+  assert.ok(run(.25) > run(.8));
+});
+
+test('stored plates obey the gate and the reference plate carries no prediction', () => {
+  for (const s of [...TEST_DATASET_PLATES, ...Object.values(REAL_DATASET_TEXTURES).flat()]) {
+    if (s.gt_code === 'OK') {
+      assert.deepEqual([s.pred_code, s.confidence, s.heatmap, s.disposition], [null, null, null, 'pass']);
+    } else {
+      assert.equal(s.disposition, s.is_ood || s.confidence < TAU_GATE ? 'review' : 'reject');
+    }
+  }
+  assert.ok(TEST_DATASET_PLATES.some((s) => s.pred_code && s.pred_code !== s.gt_code), 'one real model error is shown');
+});
+
+test('the bridge sends only the image, and says where each result comes from', async (t) => {
+  const sample = TEST_DATASET_PLATES[1], payload = { captureId: '1:2', imageDataUrl: sample.data_uri };
+  const answer = { captureId: '1:2', predictedClass: 'In', confidence: .4, disposition: 'review', latencyMs: 7 };
+  let reply = () => Response.json(answer), sent = null;
+  t.mock.method(globalThis, 'fetch', async (url, init) => { sent = JSON.parse(init.body); return reply(); });
+  const bridge = new ModelBridge('http://line.test/predict');
+
+  const live = await bridge.inspect(payload, sample);
+  assert.deepEqual(Object.keys(sent).sort(), ['captureId', 'imageDataUrl']);
+  assert.deepEqual([live.source, live.predictedClass, live.latency, bridge.status], ['http', 'In', 7, 'live']);
+
+  for (const missing of [() => new Response('', { status: 404 }), () => { throw new TypeError('offline'); }]) {
+    reply = missing;
+    const stored = await bridge.inspect(payload, sample);
+    assert.deepEqual([stored.source, stored.predictedClass, stored.latency, bridge.status], ['stored', sample.pred_code, null, 'stored']);
+  }
+
+  for (const broken of [() => new Response('', { status: 500 }), () => Response.json({ ...answer, captureId: 'other' }),
+    () => Response.json({ ...answer, disposition: 'pass' })]) {
+    reply = broken;
+    const failed = await bridge.inspect(payload, sample);
+    assert.deepEqual([failed.source, failed.disposition, bridge.status], ['error', 'review', 'error']);
+  }
+
+  sent = null;
+  const ref = await bridge.inspect(payload, TEST_DATASET_PLATES[0]);
+  assert.deepEqual([ref.source, ref.disposition, ref.confidence, sent], ['reference', 'pass', null, null]);
+  assert.equal((await new ModelBridge().inspect(payload, sample)).source, 'stored');
+  assert.equal(storedResult(sample, 'x').captureId, 'x');
+  assert.throws(() => validateResult({ captureId: '1:2', disposition: 'reject', predictedClass: 'OK' }, '1:2'));
+});
+
+test('the first rollers clear the head drum, the belt edge and the side rail', () => {
+  const r = .026, y = G.beltY - r;
+  assert.ok(Math.hypot(outRollerZ[0] - G.head, y - (G.beltY - G.drumR)) > G.drumR + r, 'runout roller against the drum');
+  assert.ok(rejectRollerX[0] - r > .466 + .046, 'chute roller against the side rail');
+  close(rejectRollerX.at(-1), G.chuteLip); close(outRollerZ.at(-1), G.outLip); // plates tip over a real roller
+  for (const list of [rejectRollerX, outRollerZ]) {
+    for (let i = 1; i < list.length; i++) {
+      assert.ok(list[i] - list[i - 1] > 2 * r, 'rollers do not touch each other');
+      assert.ok(list[i] - list[i - 1] < G.plateW / 3, 'a plate always rests on several rollers');
+    }
+  }
+});
+
+test('the scissor lift is a real linkage and keeps every pick at the same height', () => {
+  const picks = new Set(), m = new Machine((cap) => m.resolve(cap.id, { disposition: 'pass' }));
+  const top = G.supplyY + m.stackSize * G.plateH;
+  while (m.moving && m.time < 400) {
+    m.step();
+    if (m.head.phase === 'seal') picks.add(m.head.cupY.toFixed(6));
+    m.inventory.forEach((p, i) => close(p.y, m.tableY + (i + .5) * G.plateH));
+  }
+  assert.deepEqual([...picks], [top.toFixed(6)]);
+  close(m.tableY, top);
+  for (let y = G.supplyY; y <= top + 1e-9; y += G.plateH) {
+    const p = scissorPose(y);
+    close(Math.hypot(p.run, p.rise), LIFT.arm);
+    close(Math.hypot(p.hinge.x - LIFT.pivotX, p.hinge.y - LIFT.baseY), LIFT.arm / 2);
+    assert.ok(p.ram > LIFT.barrel + .036, 'the rod eye stays out of the barrel');
+    assert.ok(p.ram - LIFT.rod < LIFT.barrel - .08, 'the rod stays guided in the barrel');
+  }
+  assert.ok(scissorPose(top).ram - scissorPose(G.supplyY).ram > .05, 'the ram drives the lift');
+});
+
+test('cups, axes and cylinders stay within realistic loads and speeds', () => {
+  const mass = 7850 * G.plateW * G.plateL * G.plateH, hold = 4 * Math.PI * G.cupR ** 2 * 60e3; // 60 kPa vacuum
+  for (const speed of [.8, 1.2]) {
+    const m = new Machine((cap) => m.resolve(cap.id, reject(cap.id, 'Sc')));
+    m.targetSpeed = speed;
+    let last = null, before = null, safety = Infinity, stroke = 0;
+    while (m.moving && m.time < 60) {
+      m.step();
+      const now = m.head.plate?.state === 'gripped' ? { x: m.head.x, y: m.head.cupY } : null;
+      if (now && last && before) {
+        const ax = (now.x - 2 * last.x + before.x) / STEP ** 2, ay = (now.y - 2 * last.y + before.y) / STEP ** 2;
+        const pull = mass * (9.81 + ay), shear = mass * Math.abs(ax);
+        safety = Math.min(safety, hold / (pull + shear / .5)); // friction .5 between cup and steel
+      }
+      before = last; last = now;
+      for (const a of Object.values(m.actuators)) stroke = Math.max(stroke, Math.abs(a.stroke - a.prevStroke) / STEP);
+    }
+    assert.ok(safety > 1.5, `cups hold with a safety factor of ${safety.toFixed(2)}`);
+    assert.ok(stroke > 1 && stroke < 1.5, `ejector peaks at ${stroke.toFixed(2)} m/s`);
+  }
 });

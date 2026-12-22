@@ -5,16 +5,17 @@ Production-grade machine vision telemetry and quality control interface
 for automated hot-rolled steel strip surface defect inspection (NEU-CLS).
 
 Integrates the full research & deployment pipeline (S0 through S5):
-* 01 · Détection Zero-Shot & Attention (VLM) : OpenAI CLIP ViT-B/32 semantic prompt scoring & multi-layer attention.
-* 02 · Efficacité d'Annotation (SimCLR) : Self-supervised contrastive learning vs scratch CNN under 1-100% labels.
-* 03 · Audit de Confiance & Défense FGSM : Bayesian temperature scaling, adversarial stress testing & XAI (Grad-CAM, IG).
-* 04 · Extension Continue & Replay (EWC) : Elastic Weight Consolidation synaptic preservation on single-head expansion.
-* 05 · Inspection & Tri Automatisé : Real-time Three.js WebGL conveyor inspection line with calibrated pneumatic sorting.
+* 01  CLIP et attention: prompt scoring and attention maps of CLIP ViT-B/32.
+* 02  SimCLR: contrastive pre-training vs a CNN from scratch, 1 to 100 % of labels.
+* 03  Confiance et attaque: temperature scaling, FGSM, Grad-CAM, Integrated Gradients, OOD filter.
+* 04  Apprentissage continu: EWC vs replay when going from 3 to 6 classes.
+* 05  Ligne de tri 3D: optional Three.js line that calls the same S2 model.
 """
 
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -31,6 +32,7 @@ from torchvision import transforms
 
 from src.data import NEU_CLASSES
 from src.eval import load_model_checkpoint
+from src.factory_api import TAU_GATE, LineInspector, add_predict_route
 # Backward-compatibility shim for gradio 4.44.1 under huggingface_hub >= 1.0.0
 try:
     import huggingface_hub
@@ -54,10 +56,6 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 
 ROOT = Path(__file__).resolve().parents[1]
-try:
-    gr.set_static_paths([str(ROOT / "factory_line")])
-except Exception:
-    pass
 
 S1_PROBE_PATTERN = "checkpoints/s1_simclr_probe_{fraction}pct.pt"
 S1_SCRATCH_PATTERN = "checkpoints/s1_scratch_{fraction}pct.pt"
@@ -68,339 +66,289 @@ EWC_STRATEGIES = {
     "Replay d'expérience seul": "replay",
     "Ajustement naïf (sans mémoire)": "naive",
 }
+STRATEGY_TITLES = {"naive": "Sans protection", "ewc_replay": "EWC + rejeu", "replay": "Rejeu seul"}
 EWC_LAMBDAS = [0.1, 1.0, 10.0, 100.0]
 
+# Loading CLIP changes how PyTorch creates weights for every thread, so models load one at a time.
+MODEL_LOCK = threading.Lock()
+
+# Test images (seed 42), chosen because S2 is right on them, FGSM at 0.03 fools it, and S3 holds.
 SAMPLE_IMAGES = [
-    [str(ROOT / f"data/NEU-CLS/{c}/{c}_1.jpg")]
-    for c in ["crazing", "inclusion", "patches", "pitted_surface", "rolled-in_scale", "scratches"]
-    if (ROOT / f"data/NEU-CLS/{c}/{c}_1.jpg").exists()
+    [str(ROOT / f"data/NEU-CLS/{name}.jpg")]
+    for name in (
+        "crazing/crazing_178", "inclusion/inclusion_11", "patches/patches_1",
+        "pitted_surface/pitted_surface_101", "rolled-in_scale/rolled-in_scale_10", "scratches/scratches_100",
+    )
+    if (ROOT / f"data/NEU-CLS/{name}.jpg").exists()
 ]
+FIRST_IMAGE = SAMPLE_IMAGES[-1][0] if SAMPLE_IMAGES else None
 
 
 # ---------------------------------------------------------------------------
-# Visual & Theme System (Industrial Cyber-Dark)
+# Visual theme: same colours, fonts and controls as the 3D line
+# (factory_line/industrial-machine-vision-scene/src/styles.css)
 # ---------------------------------------------------------------------------
+
+BACKGROUND, SURFACE, SURFACE_UP, SCREEN = "#111518", "#151a1e", "#1b2125", "#101619"
+BORDER, STRONG_BORDER = "#2c3439", "#3c4549"
+INK, MUTED, SUBTLE = "#edf0ee", "#9ca7ab", "#79858a"
+AMBER, MINT, WARM, STEEL_BLUE = "#f2b05f", "#99d5b5", "#f5a18b", "#7fb0cc"
 
 CUSTOM_CSS = """
-/* TrustVision Industrial Dark Design System */
 :root {
-  --tv-bg-base: #0a0e17;
-  --tv-bg-surface: #111827;
-  --tv-bg-card: #151f32;
-  --tv-border: #1f293d;
-  --tv-border-hover: #334155;
-  --tv-accent-emerald: #10b981;
-  --tv-accent-cyan: #06b6d4;
-  --tv-accent-amber: #f59e0b;
-  --tv-text-primary: #f8fafc;
-  --tv-text-muted: #94a3b8;
-  --tv-font-mono: 'JetBrains Mono', 'Fira Code', 'Consolas', monospace;
+  --tv-background: #111518;
+  --tv-surface: #151a1e;
+  --tv-surface-up: #1b2125;
+  --tv-screen: #101619;
+  --tv-border: #2c3439;
+  --tv-strong-border: #3c4549;
+  --tv-ink: #edf0ee;
+  --tv-muted: #9ca7ab;
+  --tv-subtle: #79858a;
+  --tv-amber: #f2b05f;
+  --tv-mint: #99d5b5;
+  --tv-warm: #f5a18b;
+  --tv-blue: #7fb0cc;
+  --tv-mono: "IBM Plex Mono", "Cascadia Mono", ui-monospace, Consolas, monospace;
+  --tv-sans: Inter, system-ui, -apple-system, sans-serif;
+  color-scheme: dark;
 }
 
-body, .gradio-container {
-  background-color: var(--tv-bg-base) !important;
-  color: var(--tv-text-primary) !important;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif !important;
+body, gradio-app, .gradio-container {
+  background: var(--tv-background) !important;
+  color: var(--tv-ink) !important;
+  font-family: var(--tv-sans) !important;
+  -webkit-font-smoothing: antialiased;
+}
+.gradio-container { max-width: none !important; padding: 0 !important; }
+.gradio-container > .main, .gradio-container .wrap.app, .gradio-container .main.app { padding: 0 !important; max-width: none !important; }
+.gradio-container ::selection { color: #21180e; background: var(--tv-amber); }
+.gradio-container :focus-visible { outline: 2px solid var(--tv-amber); outline-offset: 2px; }
+footer { display: none !important; }
+
+/* Top bar */
+.tv-topbar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 14px 30px;
+  min-height: 70px; padding: 10px 26px;
+  background: #12171a; border-bottom: 1px solid var(--tv-border);
+}
+.tv-brand { display: flex; align-items: center; gap: 11px; }
+.tv-brand-mark {
+  width: 38px; height: 38px; border-radius: 6px; display: grid; place-items: center;
+  background: var(--tv-amber); color: #272016; box-shadow: inset 0 1px 0 #ffd39f;
+}
+.gradio-container .tv-brand-mark svg, .gradio-container .tv-brand-mark svg * { color: #272016 !important; }
+.tv-brand-mark svg { width: 24px; height: 24px; }
+.tv-wordmark { font-size: 21px; font-weight: 680; letter-spacing: -.95px; line-height: 1.06; color: var(--tv-ink); }
+.tv-brand-caption { font: 8px/1.2 var(--tv-mono); letter-spacing: .145em; margin-top: 5px; color: #99a2a5; }
+.tv-page-title {
+  margin: 0 !important; padding-left: 26px; border-left: 1px solid var(--tv-border);
+  min-height: 32px; display: flex; align-items: center;
+  font-size: 12px !important; font-weight: 600 !important; color: var(--tv-ink) !important;
+}
+.tv-top-actions { margin-left: auto; display: flex; align-items: center; flex-wrap: wrap; gap: 12px 23px; }
+.tv-status { display: inline-flex; align-items: center; gap: 8px; font: 11px var(--tv-mono); color: var(--tv-muted); }
+.tv-status i { width: 7px; height: 7px; border-radius: 50%; background: var(--tv-mint); box-shadow: 0 0 0 3px #99d5b51c; }
+
+/* Links and buttons */
+.tv-link-btn, .tv-launch-btn {
+  display: inline-flex; align-items: center; gap: 8px; padding: 9px 14px; border-radius: 5px;
+  font: 600 12px/1.25 var(--tv-sans); text-decoration: none !important;
+  transition: border-color .18s ease, background .18s ease;
+}
+.tv-link-btn { border: 1px solid var(--tv-strong-border); background: #1a2024; color: var(--tv-ink) !important; }
+.gradio-container .tv-link-btn svg, .gradio-container .tv-link-btn svg * { color: var(--tv-amber) !important; }
+.gradio-container .tv-launch-btn, .gradio-container .tv-launch-btn * { color: #241b10 !important; }
+.tv-link-btn:hover { border-color: #667277; background: #232b30; }
+.tv-launch-btn, .gradio-container button.primary {
+  background: var(--tv-amber) !important; border: 1px solid var(--tv-amber) !important; color: #241b10 !important;
+}
+.tv-launch-btn:hover, .gradio-container button.primary:hover { background: #ffc880 !important; border-color: #ffc880 !important; }
+.gradio-container button.primary {
+  font-family: var(--tv-sans) !important; font-size: 13px !important; font-weight: 640 !important;
+  border-radius: 5px !important; padding: 10px 16px !important; box-shadow: none !important;
+  transition: background .18s ease !important;
 }
 
-/* Header Banner */
-.tv-header {
-  background: #111827;
-  border: 1px solid #1f293d;
-  border-radius: 8px;
-  padding: 20px 24px;
-  margin-bottom: 20px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 16px;
+/* Tabs */
+.gradio-container .tabs { padding: 0 26px 8px !important; }
+.gradio-container .tab-nav {
+  gap: 4px 26px !important; margin: 0 0 4px !important;
+  border-bottom: 1px solid var(--tv-border) !important; background: transparent !important;
+}
+.gradio-container .tab-nav > button {
+  font-family: var(--tv-sans) !important; font-size: 13px !important; font-weight: 580 !important;
+  color: var(--tv-muted) !important; background: transparent !important;
+  border: 0 !important; border-bottom: 2px solid transparent !important; border-radius: 0 !important;
+  padding: 14px 0 12px !important; margin: 0 !important; transition: color .2s ease, border-color .2s ease !important;
+}
+.gradio-container .tab-nav > button:hover { color: var(--tv-ink) !important; }
+.gradio-container .tab-nav > button.selected { color: var(--tv-amber) !important; border-bottom-color: var(--tv-amber) !important; }
+.gradio-container .tabitem { border: 0 !important; padding: 0 !important; background: transparent !important; }
+
+/* Heading of each tab */
+.tv-heading { padding: 14px 0 2px; }
+.tv-eyebrow { display: flex; align-items: center; gap: 8px; font: 650 10px/1.2 var(--tv-mono); letter-spacing: .145em; color: var(--tv-amber); }
+.tv-eyebrow::before { content: ""; width: 13px; height: 1px; background: var(--tv-amber); }
+.tv-heading h2 { margin: 8px 0 5px !important; font-size: 27px !important; font-weight: 625 !important; letter-spacing: -.035em; line-height: 1.1; color: var(--tv-ink) !important; }
+.tv-heading p { margin: 0 !important; max-width: 120ch; font-size: 14px; line-height: 1.5; color: #bcc5c7; }
+
+/* Gradio blocks */
+.gradio-container .block:not(.tv-plain) { background: var(--tv-surface) !important; border: 1px solid var(--tv-border) !important; border-radius: 6px !important; box-shadow: none !important; }
+.gradio-container .block.tv-plain, .gradio-container .block:has(> .prose > .tv-plain) { background: transparent !important; border: 0 !important; }
+.gradio-container .form { border: 0 !important; background: transparent !important; box-shadow: none !important; gap: 12px !important; }
+.gradio-container label > span, .gradio-container span[data-testid="block-info"] { color: var(--tv-muted); }
+.gradio-container input[type="range"] { accent-color: var(--tv-amber); --neutral-200: var(--tv-strong-border); }
+.gradio-container .block:has(> .gallery) { padding: 12px 14px !important; }
+.gradio-container .block > .gallery { padding-top: 8px; }
+
+/* Result cards */
+.tv-card { background: var(--tv-surface); border: 1px solid var(--tv-border); border-radius: 6px; padding: 16px 18px; }
+.tv-card-header { font: 590 10px/1.25 var(--tv-mono); letter-spacing: .085em; text-transform: uppercase; color: #9ba6a9; margin-bottom: 12px; }
+.tv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 16px; }
+.tv-key { font-size: 12px; color: var(--tv-muted); }
+.tv-value { font-size: 18px; font-weight: 640; letter-spacing: -.02em; color: var(--tv-ink); }
+.tv-value.mono { font: 600 14px/1.6 var(--tv-mono); letter-spacing: 0; }
+.tv-good { color: var(--tv-mint) !important; }
+.tv-warn { color: var(--tv-amber) !important; }
+.tv-bad { color: var(--tv-warm) !important; }
+.tv-blue { color: var(--tv-blue) !important; }
+.tv-decision { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--tv-border); font-size: 14px; color: var(--tv-ink); }
+.tv-pill { display: inline-block; margin-right: 8px; padding: 3px 7px; border: 1px solid; border-radius: 3px; font: 650 11px/1.2 var(--tv-mono); letter-spacing: .05em; }
+.tv-pill.good { color: #b0e5c8; border-color: #406154; background: #233a32; }
+.tv-pill.warn { color: #ffcb91; border-color: #705234; background: #423122; }
+.tv-pill.bad { color: #ffbeac; border-color: #704c42; background: #3c2823; }
+
+/* Overview */
+.tv-step { padding: 2px 2px 0; }
+.tv-step-name { font-size: 15px; font-weight: 640; color: var(--tv-ink); }
+.tv-step-name span { margin-right: 7px; font: 650 11px var(--tv-mono); color: var(--tv-amber); }
+.tv-step-figure { margin: 8px 0 4px; font-size: 30px; font-weight: 640; letter-spacing: -.04em; line-height: 1.1; color: var(--tv-ink); }
+.tv-step-text { min-height: 58px; font-size: 13px; line-height: 1.45; color: #bcc5c7; }
+.gradio-container .tv-step-column { background: var(--tv-surface); border: 1px solid var(--tv-border); border-radius: 6px; padding: 14px 16px 16px; gap: 10px; }
+.gradio-container .tv-step-column button { background: #1a2024 !important; border: 1px solid var(--tv-strong-border) !important; color: var(--tv-ink) !important; border-radius: 5px !important; font-size: 12px !important; font-weight: 600 !important; box-shadow: none !important; }
+.gradio-container .tv-step-column button:hover { background: #232b30 !important; border-color: var(--tv-amber) !important; }
+.gradio-container :is(table.tv-table, .tv-metrics table) tr { border: 0 !important; }
+.gradio-container table.tv-table { width: 100%; margin: 4px 0 !important; border: 0 !important; border-collapse: collapse; font-size: 14px; }
+.gradio-container table.tv-table th, .gradio-container table.tv-table td { padding: 8px 14px !important; border: 0 !important; border-bottom: 1px solid var(--tv-border) !important; text-align: right; font-variant-numeric: tabular-nums; }
+.gradio-container table.tv-table th { font-size: 12px; font-weight: 580; color: var(--tv-muted) !important; background: transparent !important; }
+.gradio-container table.tv-table td:first-child, .gradio-container table.tv-table th:first-child, .gradio-container table.tv-table td:last-child, .gradio-container table.tv-table th:last-child { text-align: left; }
+.gradio-container table.tv-table td:last-child { color: var(--tv-muted); }
+.tv-note { margin-top: 8px; font-size: 12.5px; line-height: 1.5; color: var(--tv-muted); }
+
+/* Example images carry the true class */
+.gradio-container .gallery:not(.container) { display: grid !important; grid-template-columns: repeat(6, 1fr); gap: 8px !important; }
+.gradio-container .gallery-item > * { display: block !important; width: 100% !important; height: auto !important; aspect-ratio: 1; }
+.gradio-container .gallery-item img { width: 100% !important; height: 100% !important; object-fit: cover; }
+.gradio-container .gallery-item { position: relative; padding-bottom: 19px !important; border: 0 !important; background: transparent !important; overflow: visible !important; }
+.gradio-container .gallery-item::after { position: absolute; left: 0; bottom: 0; font: 10.5px var(--tv-sans); color: var(--tv-muted); white-space: nowrap; }
+.gradio-container .gallery-item:nth-child(1)::after { content: "crazing"; }
+.gradio-container .gallery-item:nth-child(2)::after { content: "inclusion"; }
+.gradio-container .gallery-item:nth-child(3)::after { content: "patches"; }
+.gradio-container .gallery-item:nth-child(4)::after { content: "pitted_surf."; }
+.gradio-container .gallery-item:nth-child(5)::after { content: "rolled-in"; }
+.gradio-container .gallery-item:nth-child(6)::after { content: "scratches"; }
+
+/* Tables written in Markdown */
+.gradio-container .tv-metrics { padding: 14px 18px !important; }
+.gradio-container .tv-metrics table { width: 100%; border: 0 !important; margin: 6px 0 0 !important; }
+.gradio-container .tv-metrics :is(th, td) { border: 0 !important; border-bottom: 1px solid var(--tv-border) !important; padding: 7px 2px !important; font-size: 13.5px; }
+.gradio-container .tv-metrics :is(th, td):last-child { text-align: right; }
+.gradio-container .tv-metrics thead { display: none; }
+
+/* The two verdicts, side by side */
+.tv-verdicts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.tv-verdict { background: var(--tv-surface); border: 1px solid var(--tv-border); border-radius: 6px; padding: 14px 16px; }
+.tv-verdict.shown { border-color: #715034; }
+.tv-verdict .tv-value { font-size: 23px; margin: 3px 0 9px; }
+.tv-verdict .tv-value small { margin-left: 8px; font-size: 15px; font-weight: 560; letter-spacing: 0; color: var(--tv-muted); }
+.tv-verdict p { margin: 7px 0 0 !important; font-size: 12.5px; color: var(--tv-muted); }
+
+/* Tab 5: the 3D line */
+.tv-dispatch-panel { padding: 14px 0 6px; }
+.tv-spec-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin: 18px 0; }
+.tv-spec-item { background: var(--tv-surface); border: 1px solid var(--tv-border); border-radius: 6px; padding: 14px 16px; }
+.tv-spec-key { font-size: 12px; color: var(--tv-muted); }
+.tv-spec-val { font-size: 22px; font-weight: 640; letter-spacing: -.03em; color: var(--tv-ink); margin: 5px 0; }
+.tv-spec-desc { font-size: 12.5px; line-height: 1.45; color: var(--tv-muted); }
+.tv-kbd-list { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 18px; padding-top: 4px; font-size: 12px; color: var(--tv-muted); }
+.gradio-container kbd {
+  background: #232b30 !important; border: 1px solid var(--tv-strong-border) !important; border-bottom-width: 2px !important; border-radius: 3px;
+  padding: 1px 5px; font: 600 10px var(--tv-mono); color: var(--tv-ink);
 }
 
-.tv-badge {
-  display: inline-block;
-  font-family: var(--tv-font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: #10b981;
-  background: rgba(16, 185, 129, 0.1);
-  border: 1px solid rgba(16, 185, 129, 0.3);
-  padding: 3px 8px;
-  border-radius: 4px;
-  margin-bottom: 6px;
-}
-
-.tv-title {
-  font-size: 22px;
-  font-weight: 700;
-  color: #ffffff;
-  letter-spacing: -0.01em;
-  margin: 0 0 4px 0;
-}
-
-.tv-subtitle {
-  font-size: 13px;
-  color: #94a3b8;
-  margin: 0;
-  line-height: 1.4;
-}
-
-/* Tabs Navigation */
-.tabs > .tab-nav {
-  border-bottom: 1px solid #1f293d !important;
-  background: transparent !important;
-  gap: 4px !important;
-  margin-bottom: 16px !important;
-}
-
-.tabs > .tab-nav > button {
-  font-family: var(--tv-font-mono) !important;
-  font-size: 12px !important;
-  font-weight: 600 !important;
-  letter-spacing: 0.03em !important;
-  color: #94a3b8 !important;
-  border: 1px solid #1f293d !important;
-  border-radius: 6px 6px 0 0 !important;
-  padding: 8px 16px !important;
-  background: #111827 !important;
-  transition: all 0.15s ease !important;
-}
-
-.tabs > .tab-nav > button.selected {
-  color: #10b981 !important;
-  border-color: rgba(16, 185, 129, 0.4) !important;
-  border-bottom-color: #0a0e17 !important;
-  background: #151f32 !important;
-}
-
-.tabs > .tab-nav > button:hover:not(.selected) {
-  color: #e2e8f0 !important;
-  background: #192339 !important;
-}
-
-/* Container blocks */
-.block {
-  background-color: #111827 !important;
-  border: 1px solid #1f293d !important;
-  border-radius: 6px !important;
-}
-
-/* Buttons */
-button.primary {
-  background: #059669 !important;
-  border: 1px solid rgba(16, 185, 129, 0.45) !important;
-  color: #ffffff !important;
-  font-family: var(--tv-font-mono) !important;
-  font-size: 12px !important;
-  font-weight: 600 !important;
-  letter-spacing: 0.03em !important;
-  text-transform: uppercase !important;
-  border-radius: 4px !important;
-  padding: 8px 16px !important;
-  transition: all 0.15s ease !important;
-}
-
-button.primary:hover {
-  background: #10b981 !important;
-  box-shadow: 0 2px 12px rgba(16, 185, 129, 0.4) !important;
-}
-
-/* Telemetry stat cards */
-.tv-card {
-  background: #111827;
-  border: 1px solid #1f293d;
-  border-radius: 6px;
-  padding: 14px 16px;
-  margin-top: 10px;
-}
-
-.tv-card-header {
-  font-family: var(--tv-font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  color: #94a3b8;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  margin-bottom: 6px;
-}
-
-/* Station 04 Dispatch Panel */
-.tv-dispatch-panel {
-  background: #111827;
-  border: 1px solid #1f293d;
-  border-radius: 8px;
-  padding: 22px 24px;
-  margin: 6px 0 16px 0;
-}
-
-.tv-dispatch-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 16px;
-  padding-bottom: 18px;
-  border-bottom: 1px solid #1f293d;
-}
-
-.tv-station-id {
-  font-family: var(--tv-font-mono);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
-  color: #10b981;
-  margin-bottom: 4px;
-}
-
-.tv-dispatch-title {
-  font-size: 19px;
-  font-weight: 700;
-  color: #ffffff;
-  margin-bottom: 4px;
-}
-
-.tv-dispatch-sub {
-  font-size: 13px;
-  color: #94a3b8;
-}
-
-.tv-launch-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  background: #059669;
-  color: #ffffff !important;
-  border: 1px solid rgba(16, 185, 129, 0.5);
-  padding: 9px 18px;
-  border-radius: 5px;
-  font-family: var(--tv-font-mono);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  text-decoration: none !important;
-  transition: all 0.15s ease;
-  box-shadow: 0 2px 8px rgba(5, 150, 105, 0.25);
-}
-
-.tv-launch-btn:hover {
-  background: #10b981;
-  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.4);
-}
-
-.tv-spec-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 12px;
-  margin: 18px 0;
-}
-
-.tv-spec-item {
-  background: #0f172a;
-  border: 1px solid #1e293b;
-  border-radius: 6px;
-  padding: 12px 14px;
-}
-
-.tv-spec-key {
-  font-family: var(--tv-font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  color: #64748b;
-  letter-spacing: 0.08em;
-  margin-bottom: 4px;
-}
-
-.tv-spec-val {
-  font-family: var(--tv-font-mono);
-  font-size: 16px;
-  font-weight: 700;
-  color: #f8fafc;
-  margin-bottom: 3px;
-}
-
-.tv-spec-val.highlight-green {
-  color: #10b981;
-}
-
-.tv-spec-val.highlight-amber {
-  color: #f59e0b;
-}
-
-.tv-spec-val.highlight-cyan {
-  color: #38bdf8;
-}
-
-.tv-spec-desc {
-  font-size: 11px;
-  color: #94a3b8;
-  line-height: 1.4;
-}
-
-.tv-controls-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  padding-top: 14px;
-  border-top: 1px solid #1f293d;
-  font-size: 12px;
-  color: #94a3b8;
-}
-
-.tv-controls-label {
-  font-family: var(--tv-font-mono);
-  font-weight: 700;
-  font-size: 11px;
-  color: #64748b;
-  letter-spacing: 0.06em;
-}
-
-.tv-kbd-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.tv-kbd-entry {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  background: #0f172a;
-  border: 1px solid #1e293b;
-  padding: 3px 8px;
-  border-radius: 4px;
-  font-size: 11px;
-  color: #cbd5e1;
-}
-
-kbd {
-  background: #1e293b;
-  border: 1px solid #334155;
-  border-bottom: 2px solid #334155;
-  border-radius: 3px;
-  padding: 1px 5px;
-  font-family: var(--tv-font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  color: #f1f5f9;
-}
-
-/* Footer */
 .tv-footer {
-  margin-top: 32px;
-  padding: 18px 20px;
-  border-top: 1px solid #1f293d;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 12px;
-  font-size: 11px;
-  color: #64748b;
-  font-family: var(--tv-font-mono);
+  display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 18px; padding: 16px 26px;
+  border-top: 1px solid var(--tv-border); background: #12171a; font: 11px var(--tv-mono); color: var(--tv-subtle);
+}
+@media (max-width: 760px) {
+  .tv-page-title { display: none; }
+  .tv-topbar, .tv-footer { padding-left: 16px; padding-right: 16px; }
+  .gradio-container .tabs { padding: 0 16px 8px !important; }
 }
 """
+
+LINE_ICON = (
+    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" '
+    'stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>'
+    '<path d="M15 3h6v6M10 14 21 3"/></svg>'
+)
+
+
+def _heading(eyebrow: str, title: str, text: str) -> str:
+    return f'<div class="tv-heading tv-plain"><div class="tv-eyebrow">{eyebrow}</div><h2>{title}</h2><p>{text}</p></div>'
+
+
+def _cell(key: str, value: str, tone: str = "") -> str:
+    return f'<div><div class="tv-key">{key}</div><div class="tv-value {tone}">{value}</div></div>'
+
+
+def _style_axes(ax: plt.Axes) -> None:
+    ax.set_facecolor(SCREEN)
+    ax.grid(axis="y", color=BORDER, linewidth=0.8)
+    ax.set_axisbelow(True)
+    for side, spine in ax.spines.items():
+        spine.set_visible(side in ("left", "bottom"))
+        spine.set_color(STRONG_BORDER)
+    ax.tick_params(colors=MUTED, labelsize=9)
+    for label in (ax.xaxis.label, ax.yaxis.label):
+        label.set_color(MUTED)
+    ax.title.set_color(INK)
+
+
+def _build_theme() -> gr.themes.Base:
+    amber = gr.themes.Color("#fff4e4", "#ffe6c5", "#ffd6a1", "#ffc880", "#f8bc70", AMBER, "#d9964a", "#a87038", "#715034", "#423122", "#33291f", name="tv_amber")
+    steel = gr.themes.Color("#f4f6f5", INK, "#d4dcdc", "#bcc5c7", MUTED, SUBTLE, "#59666c", STRONG_BORDER, SURFACE_UP, SURFACE, BACKGROUND, name="tv_steel")
+    theme = gr.themes.Default(
+        primary_hue=amber, secondary_hue=amber, neutral_hue=steel,
+        font=["Inter", "system-ui", "-apple-system", "sans-serif"],
+        font_mono=["IBM Plex Mono", "Cascadia Mono", "Consolas", "monospace"],
+    ).set(
+        body_background_fill_dark=BACKGROUND,
+        body_text_color_dark=INK,
+        body_text_color_subdued_dark=MUTED,
+        background_fill_primary_dark=SURFACE,
+        background_fill_secondary_dark=BACKGROUND,
+        border_color_primary_dark=BORDER,
+        block_background_fill_dark=SURFACE,
+        block_border_color_dark=BORDER,
+        block_label_background_fill_dark=SURFACE_UP,
+        block_label_text_color_dark=MUTED,
+        block_title_text_color_dark=MUTED,
+        input_background_fill_dark=SURFACE_UP,
+        input_border_color_dark=STRONG_BORDER,
+        button_primary_background_fill_dark=AMBER,
+        button_primary_text_color_dark="#241b10",
+        slider_color_dark=AMBER,
+        stat_background_fill_dark=AMBER,
+        table_even_background_fill_dark=SURFACE,
+        table_odd_background_fill_dark=SURFACE_UP,
+    )
+    # The app is always dark, so the light values follow the dark ones.
+    for name in [n for n in vars(theme) if n.endswith("_dark")]:
+        if getattr(theme, name) is not None:
+            setattr(theme, name[: -len("_dark")], getattr(theme, name))
+    return theme
 
 
 # ---------------------------------------------------------------------------
@@ -489,46 +437,33 @@ def _effective_metrics(metrics: Dict[str, Any]) -> Dict[str, Any]:
 
 def _metric_markdown(metrics: Dict[str, Any], title: str) -> str:
     effective = _effective_metrics(metrics)
-    calibration = (
-        "Étalonnée" if (metrics.get("calibrated") or {}).get("calibration_accepted", False) else "Brute"
-    )
+    accepted = (metrics.get("calibrated") or {}).get("calibration_accepted", False)
     lines = [
-        f"#### Spécifications Métrologiques &mdash; {title}",
+        f"#### {title}",
         "",
-        "| Grandeur | Valeur | Spécification |",
-        "| :--- | :---: | :--- |",
-        f"| **Exactitude Globale** | **{effective['acc'] * 100:.2f} %** | Tolérance nominale NEU-CLS |",
-        f"| **Indice Macro-F1** | **{effective['macro_f1']:.4f}** | Équilibré inter-classes |",
-        f"| **Erreur de Calibration (ECE)** | **{effective['ece']:.4f}** | Régime {calibration} |",
-        f"| **Perte NLL** | {effective['nll']:.4f} | Log-vraisemblance |",
-        f"| **Score Brier** | {effective['brier']:.4f} | Écart quadratique moyen |",
-        f"| **Robustesse FGSM (ε=0.03)** | {metrics['rob_acc_003'] * 100:.2f} % | Résilience sous perturbation |",
+        "| Mesure sur le test | Valeur |",
+        "| :--- | ---: |",
+        f"| Exactitude | **{effective['acc'] * 100:.2f} %** |",
     ]
-    if metrics.get("old_acc") is not None:
-        lines.insert(5, f"| **Classes Antérieures (1–3)** | {metrics['old_acc'] * 100:.2f} % | Tâche initiale |")
-    if metrics.get("new_acc") is not None:
-        lines.insert(6, f"| **Classes Récentes (4–6)** | {metrics['new_acc'] * 100:.2f} % | Extension incrémentale |")
-    if metrics.get("forgetting") is not None:
-        lines.insert(7, f"| **Taux d'Oubli Catastrophique** | {metrics['forgetting'] * 100:.2f} % | Pénalisation Fisher |")
+    for key, name in (("old_acc", "Anciennes classes (1 à 3)"), ("new_acc", "Nouvelles classes (4 à 6)"), ("forgetting", "Oubli")):
+        if metrics.get(key) is not None:
+            lines.append(f"| {name} | {metrics[key] * 100:.2f} % |")
+    lines += [
+        f"| Macro-F1 | {effective['macro_f1']:.4f} |",
+        f"| ECE {'après' if accepted else 'sans'} calibration | {effective['ece']:.4f} |",
+        f"| Exactitude sous FGSM (ε = 0.03) | {metrics['rob_acc_003'] * 100:.2f} % |",
+    ]
     return "\n".join(lines)
 
 
 def _bar_figure(labels: List[str], values: List[float], title: str, ylabel: str = "%") -> plt.Figure:
-    fig, ax = plt.subplots(figsize=(6.4, 3.0), dpi=140, facecolor="#111827")
-    ax.set_facecolor("#0f172a")
-    ax.grid(axis="y", color="#1e293d", linestyle="--", alpha=0.6)
-    for spine in ax.spines.values():
-        spine.set_color("#334155")
-    ax.tick_params(colors="#94a3b8", labelsize=9)
-    ax.xaxis.label.set_color("#cbd5e1")
-    ax.yaxis.label.set_color("#cbd5e1")
-    ax.title.set_color("#f8fafc")
-
-    colors = ["#3b82f6", "#10b981", "#06b6d4", "#a855f7", "#f59e0b"]
-    bars = ax.bar(labels, values, color=colors[: len(labels)], edgecolor="#1f293d", width=0.48)
+    fig, ax = plt.subplots(figsize=(6.4, 3.0), dpi=140, facecolor=SURFACE)
+    _style_axes(ax)
+    colors = [AMBER, STEEL_BLUE, MINT, WARM, MUTED]
+    bars = ax.bar(labels, values, color=colors[: len(labels)], width=0.48)
     ax.set_title(title, fontweight="bold", fontsize=10, pad=10)
     ax.set_ylabel(ylabel)
-    ax.set_ylim(0, max(values) * 1.18 if values else 100)
+    ax.set_ylim(0, 115 if ylabel == "%" else max(values) * 1.18)
     for bar, value in zip(bars, values):
         ax.text(
             bar.get_x() + bar.get_width() / 2,
@@ -538,7 +473,7 @@ def _bar_figure(labels: List[str], values: List[float], title: str, ylabel: str 
             va="bottom",
             fontsize=9,
             fontweight="bold",
-            color="#f1f5f9",
+            color=INK,
         )
     fig.tight_layout()
     return fig
@@ -577,18 +512,19 @@ class ClipAttentionTab:
 
     def analyze(self, image, prompt: str) -> Tuple[Optional[Image.Image], Optional[Dict[str, float]], str]:
         if image is None:
-            return None, None, "Sélectionnez ou glissez un échantillon surfacique NEU-CLS pour lancer l'analyse."
+            return None, None, "Choisissez ou glissez une image pour lancer l'analyse."
         try:
             from src.clip_attn import extract_cls_patch_attention, extract_tensor_features
 
-            self._ensure_model(prompt)
+            with MODEL_LOCK:
+                self._ensure_model(prompt)
             pil = _to_pil(image).resize((224, 224), Image.BICUBIC)
             tensor = transforms.ToTensor()(pil).unsqueeze(0).to(self.device)
 
             attention = extract_cls_patch_attention(
                 self.model, tensor, layer_idx=None, device=self.device
             )[0].mean(axis=0)
-            overlay = _overlay_heatmap(pil, attention, alpha=0.45, colormap="viridis")
+            overlay = _overlay_heatmap(pil, attention, alpha=0.45, colormap="jet")
 
             mean = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=self.device).view(1, 3, 1, 1)
             std = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=self.device).view(1, 3, 1, 1)
@@ -602,26 +538,20 @@ class ClipAttentionTab:
             scores = {
                 name: round(float(probs[i].item()), 4) for i, name in enumerate(NEU_CLASSES)
             }
-            zero_shot = (
-                (self.s0.get("theme4_zero_shot", {}).get("selected_test_metrics", {}) or {}).get("accuracy")
-            )
             probe = (
                 (self.s0.get("theme4_linear_probe", {}) or {}).get("calibrated", {}) or {}
             ).get("accuracy")
+            from src.clip_attn import PROMPT_TEMPLATES
 
-            zs_str = f"{zero_shot * 100:.2f} %" if zero_shot is not None else "N/A"
-            probe_str = f"{probe * 100:.2f} %" if probe is not None else "N/A"
-
-            note = f"""
-<div class="tv-card">
-  <div class="tv-card-header">ATTENTION SPATIALE &mdash; MODÈLE FONDATIONNEL (ViT-B/32)</div>
-  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 14px; margin-top: 6px;">
-    <div><span style="color:#94a3b8; font-size:11px; text-transform:uppercase;">Projection Attention :</span><br><strong style="color:#ffffff; font-size:14px;">CLS &rarr; Patchs (12 couches, 7&times;7)</strong></div>
-    <div><span style="color:#94a3b8; font-size:11px; text-transform:uppercase;">Exactitude Zero-Shot S0 :</span><br><strong style="color:#f59e0b; font-size:15px;">{zs_str}</strong></div>
-    <div><span style="color:#94a3b8; font-size:11px; text-transform:uppercase;">Sonde Linéaire Calibrée S0 :</span><br><strong style="color:#10b981; font-size:15px;">{probe_str}</strong></div>
-  </div>
-</div>
-"""
+            known = {text: name for name, text in PROMPT_TEMPLATES.items()}.get(prompt)
+            measured = self.s0.get("theme4_zero_shot", {}).get("test_ablation", {}).get(known, {}).get("accuracy")
+            note = (
+                '<div class="tv-card"><div class="tv-card-header">Sur les 360 images de test</div><div class="tv-grid">'
+                + _cell("Avec cette phrase", f"{measured * 100:.2f} %" if measured is not None else "Phrase non mesurée", "tv-warn")
+                + _cell("Au hasard", "16.67 %")
+                + _cell("Sans texte, avec une sonde linéaire", f"{probe * 100:.2f} %" if probe is not None else "N/A", "tv-good")
+                + "</div></div>"
+            )
             return overlay, scores, note
         except Exception as exc:  # pragma: no cover
             return None, None, f"Initialisation CLIP indisponible dans cet environnement ({type(exc).__name__}: {exc}). Métriques de référence dans `results/s0_clip.json`."
@@ -640,6 +570,10 @@ class SimCLRTab:
         self.checkpoint_metrics = (
             _read_json(checkpoint_metrics_path) if checkpoint_metrics_path.exists() else {}
         )
+        # Same CNN trained for 200 steps: 15 epochs on 12 images are only 15 steps.
+        check_path = root / "results/s1_scratch_check.json"
+        budgets = _read_json(check_path)["budgets"] if check_path.exists() else {}
+        self.control = {k: v["scratch_accuracy"]["42"] for k, v in budgets.items()}
         self.models: Dict[str, torch.nn.Module] = {}
         self.choices = self._build_choices()
 
@@ -662,16 +596,14 @@ class SimCLRTab:
                 continue
             path = self.root / S1_PROBE_PATTERN.format(fraction=fraction.replace("pct", ""))
             acc = self._display_acc(fraction, "probe", simclr[fraction]["acc"])
-            label = f"Sonde SimCLR ({fraction.replace('pct', ' %')}) — Exactitude : {acc * 100:.2f} %"
+            share = fraction.replace("pct", " %")
+            label = f"SimCLR, {share} des étiquettes : {acc * 100:.2f} %"
             if path.exists():
                 choices[label] = str(path)
             if fraction in scratch:
                 scratch_path = self.root / S1_SCRATCH_PATTERN.format(fraction=fraction.replace("pct", ""))
                 scratch_acc = self._display_acc(fraction, "scratch", scratch[fraction]["acc"])
-                label_s = (
-                    f"CNN Direct Scratch ({fraction.replace('pct', ' %')}) — Exactitude : "
-                    f"{scratch_acc * 100:.2f} %"
-                )
+                label_s = f"CNN depuis zéro, {share} des étiquettes : {scratch_acc * 100:.2f} %"
                 if scratch_path.exists():
                     choices[label_s] = str(scratch_path)
         return choices
@@ -683,29 +615,25 @@ class SimCLRTab:
         scratch_data = self.data["supervised_from_scratch"]["label_fractions"]
         scratch = [scratch_data[k]["acc"] * 100 for k in keys]
 
-        fig, axes = plt.subplots(1, 2, figsize=(9.6, 3.4), dpi=140, facecolor="#111827")
+        fig, axes = plt.subplots(1, 2, figsize=(9.6, 3.4), dpi=140, facecolor=SURFACE)
         for ax in axes:
-            ax.set_facecolor("#0f172a")
-            ax.grid(True, color="#1e293b", linestyle="--", alpha=0.6)
-            for spine in ax.spines.values():
-                spine.set_color("#334155")
-            ax.tick_params(colors="#94a3b8", labelsize=9)
-            ax.xaxis.label.set_color("#cbd5e1")
-            ax.yaxis.label.set_color("#cbd5e1")
-            ax.title.set_color("#f8fafc")
+            _style_axes(ax)
 
         # Subplot 1: Accuracy
-        axes[0].plot(xs, sim, marker="o", linewidth=2.5, markersize=6, color="#06b6d4", label="Sonde SimCLR (gelée)")
-        axes[0].plot(xs, scratch, marker="s", linewidth=2.5, markersize=6, color="#f59e0b", label="CNN direct (scratch)")
+        axes[0].plot(xs, sim, marker="o", linewidth=2.5, markersize=6, color=AMBER, label="SimCLR + sonde")
+        axes[0].plot(xs, scratch, marker="s", linewidth=2.5, markersize=6, color=STEEL_BLUE, label="CNN depuis zéro, 15 époques")
+        if self.control:
+            ys = [self.control[k] * 100 for k in ("1pct", "5pct")]
+            axes[0].plot([1, 5], ys, marker="D", linewidth=2.5, markersize=6, color=MINT, label="CNN depuis zéro, 200 pas")
         axes[0].set_xscale("log")
         axes[0].set_xticks(xs)
         axes[0].set_xticklabels([f"{x}%" for x in xs])
-        axes[0].set_xlabel("Budget d'annotation labellisée")
+        axes[0].set_xlabel("Part des étiquettes utilisées")
         axes[0].set_ylabel("Exactitude test (%)")
-        axes[0].set_title("Efficacité d'Annotation (SimCLR vs Scratch)", fontweight="bold", fontsize=11, pad=10)
-        leg1 = axes[0].legend(fontsize=8, facecolor="#1e293b", edgecolor="#334155")
+        axes[0].set_title("Exactitude selon la part d'étiquettes", fontweight="bold", fontsize=11, pad=10)
+        leg1 = axes[0].legend(fontsize=8, facecolor=SURFACE_UP, edgecolor=STRONG_BORDER)
         for text in leg1.get_texts():
-            text.set_color("#e2e8f0")
+            text.set_color(INK)
 
         # Subplot 2: ECE Calibration
         sim_ece = [
@@ -718,17 +646,17 @@ class SimCLRTab:
             (scratch_data[k].get("calibrated") or {}).get("ece", scratch_data[k]["ece"])
             for k in keys
         ]
-        axes[1].plot(xs, sim_ece, marker="o", linewidth=2.5, markersize=6, color="#06b6d4", label="SimCLR (étalonné)")
-        axes[1].plot(xs, scratch_ece, marker="s", linewidth=2.5, markersize=6, color="#f59e0b", label="Scratch (étalonné)")
+        axes[1].plot(xs, sim_ece, marker="o", linewidth=2.5, markersize=6, color=AMBER, label="SimCLR + sonde")
+        axes[1].plot(xs, scratch_ece, marker="s", linewidth=2.5, markersize=6, color=STEEL_BLUE, label="CNN depuis zéro, 15 époques")
         axes[1].set_xscale("log")
         axes[1].set_xticks(xs)
         axes[1].set_xticklabels([f"{x}%" for x in xs])
-        axes[1].set_xlabel("Budget d'annotation labellisée")
+        axes[1].set_xlabel("Part des étiquettes utilisées")
         axes[1].set_ylabel("Erreur de calibration (ECE)")
-        axes[1].set_title("Erreur d'Étalonnage (ECE)", fontweight="bold", fontsize=11, pad=10)
-        leg2 = axes[1].legend(fontsize=8, facecolor="#1e293b", edgecolor="#334155")
+        axes[1].set_title("Erreur de calibration (ECE)", fontweight="bold", fontsize=11, pad=10)
+        leg2 = axes[1].legend(fontsize=8, facecolor=SURFACE_UP, edgecolor=STRONG_BORDER)
         for text in leg2.get_texts():
-            text.set_color("#e2e8f0")
+            text.set_color(INK)
 
         fig.tight_layout()
         return fig
@@ -739,20 +667,18 @@ class SimCLRTab:
         if not choice or choice not in self.choices:
             return None, "Aucun point de contrôle configuré pour cette sélection."
         path = self.choices[choice]
-        if choice not in self.models:
-            self.models[choice] = load_model_checkpoint(path, device=self.device)
+        with MODEL_LOCK:
+            if choice not in self.models:
+                self.models[choice] = load_model_checkpoint(path, device=self.device)
         tensor = _image_preprocess(image, size=96).to(self.device)
         pred, probs, _ = _probabilities(self.models[choice], tensor)
 
-        detail = f"""
-<div class="tv-card">
-  <div class="tv-card-header">RÉSULTAT D'INFÉRENCE &mdash; CONTRÔLE SURFACIQUE</div>
-  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 14px; margin-top: 6px;">
-    <div><span style="color:#94a3b8; font-size:11px; text-transform:uppercase;">Défaut Prédit :</span><br><strong style="color:#ffffff; font-size:15px;">{pred}</strong></div>
-    <div><span style="color:#94a3b8; font-size:11px; text-transform:uppercase;">Point de Contrôle :</span><br><span style="color:#cbd5e1; font-family:monospace; font-size:13px;">{Path(path).name}</span></div>
-  </div>
-</div>
-"""
+        detail = (
+            '<div class="tv-card"><div class="tv-card-header">Résultat</div><div class="tv-grid">'
+            + _cell("Défaut prédit", pred)
+            + _cell("Modèle chargé", Path(path).name, "mono")
+            + "</div></div>"
+        )
         return probs, detail
 
 
@@ -772,13 +698,13 @@ class EWCTab:
         lambda_value = EWC_LAMBDAS[int(round(lambda_index))]
         if strategy_label == "EWC régularisé (paramètre λ)":
             key = f"ewc_lambda_{lambda_value:g}"
-            title = f"EWC régularisé (λ = {lambda_value:g})"
+            title = f"EWC, λ = {lambda_value:g}"
         else:
             key = EWC_STRATEGIES[strategy_label]
-            title = strategy_label
+            title = STRATEGY_TITLES[key]
         if key is None or key not in self.strategies:
             key = "ewc_replay"
-            title = "EWC + Replay mémoire (λ = 10)"
+            title = STRATEGY_TITLES[key]
         strategy = self.strategies[key]
         return key, strategy, title
 
@@ -791,20 +717,18 @@ class EWCTab:
         _, strategy, title = self.resolve(strategy_label, lambda_index)
         metrics = strategy["metrics"]
         return _bar_figure(
-            ["Classes 1–3", "Classes 4–6", "Globale"],
+            ["Anciennes classes", "Nouvelles classes", "Les six"],
             [metrics["old_acc"] * 100, metrics["new_acc"] * 100, metrics["acc"] * 100],
-            f"{title} — Exactitude par Partition",
+            f"{title} : exactitude sur le test",
         )
 
     def comparison_table(self) -> List[List[Any]]:
         labels_map = {
-            "naive": "Ajustement naïf (sans mémoire)",
-            "replay": "Replay mémoire seul (tampon 50)",
-            "ewc_lambda_0.1": "EWC (λ = 0.1)",
-            "ewc_lambda_1": "EWC (λ = 1.0)",
-            "ewc_lambda_10": "EWC (λ = 10.0)",
-            "ewc_lambda_100": "EWC (λ = 100.0)",
-            "ewc_replay": "EWC + Replay mémoire (λ = 10)",
+            **STRATEGY_TITLES,
+            "ewc_lambda_0.1": "EWC, λ = 0.1",
+            "ewc_lambda_1": "EWC, λ = 1",
+            "ewc_lambda_10": "EWC, λ = 10",
+            "ewc_lambda_100": "EWC, λ = 100",
         }
         rows: List[List[Any]] = []
         for key, strategy in self.strategies.items():
@@ -833,23 +757,21 @@ class EWCTab:
         path = self.root / checkpoint
         if not path.exists():
             return None, f"Point de contrôle absent : `{checkpoint}`."
-        if key not in self.models:
-            self.models[key] = load_model_checkpoint(path, device=self.device)
+        with MODEL_LOCK:
+            if key not in self.models:
+                self.models[key] = load_model_checkpoint(path, device=self.device)
         tensor = _image_preprocess(image, size=96).to(self.device)
         pred, probs, _ = _probabilities(self.models[key], tensor)
         metrics = _effective_metrics(strategy["metrics"])
 
-        detail = f"""
-<div class="tv-card">
-  <div class="tv-card-header">RÉSULTAT D'INFÉRENCE &mdash; EXTENSION CONTINUE</div>
-  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px; margin-top: 6px;">
-    <div><span style="color:#94a3b8; font-size:11px; text-transform:uppercase;">Défaut Prédit :</span><br><strong style="color:#ffffff; font-size:15px;">{pred}</strong></div>
-    <div><span style="color:#94a3b8; font-size:11px; text-transform:uppercase;">Classes 1–3 :</span><br><strong style="color:#10b981; font-size:15px;">{metrics['old_acc'] * 100:.2f} %</strong></div>
-    <div><span style="color:#94a3b8; font-size:11px; text-transform:uppercase;">Classes 4–6 :</span><br><strong style="color:#06b6d4; font-size:15px;">{metrics['new_acc'] * 100:.2f} %</strong></div>
-    <div><span style="color:#94a3b8; font-size:11px; text-transform:uppercase;">Taux d'Oubli :</span><br><strong style="color:#f59e0b; font-size:15px;">{metrics['forgetting'] * 100:.2f} %</strong></div>
-  </div>
-</div>
-"""
+        detail = (
+            '<div class="tv-card"><div class="tv-card-header">Résultat</div><div class="tv-grid">'
+            + _cell("Défaut prédit", pred)
+            + _cell("Classes 1 à 3 (test)", f"{metrics['old_acc'] * 100:.2f} %", "tv-good")
+            + _cell("Classes 4 à 6 (test)", f"{metrics['new_acc'] * 100:.2f} %", "tv-blue")
+            + _cell("Oubli", f"{metrics['forgetting'] * 100:.2f} %", "tv-warn")
+            + "</div></div>"
+        )
         return probs, detail
 
 
@@ -857,8 +779,53 @@ class EWCTab:
 # Gradio Assembly
 # ---------------------------------------------------------------------------
 
+def _overview_rows(root: Path) -> List[Tuple[str, float, float, float, str]]:
+    """Accuracy, ECE and FGSM accuracy of each stage, read from the result files."""
+    stages = {r["stage"]: r for r in _read_json(root / "results/cross_effects_table.json")["rows"]}
+    replay = _read_json(root / "results/s4_ewc.json")["strategies"]["replay"]["metrics"]
+    replay = {**_effective_metrics(replay), "rob_acc_003": replay["rob_acc_003"]}
+    defended = {
+        **stages["S3_CNN_Adversarial_Defense"],
+        "ece": _read_json(root / "results/q3/audit.json")["models"]["S3_CNN_Adv"]["calibrated"]["ece"],
+    }
+    names = [
+        ("S0  CLIP + sonde linéaire", stages["S0_CLIP_LinearProbe"], "Précis, mais lent et fragile"),
+        ("S1  SimCLR + sonde", stages["S1_SimCLR"], "Au niveau du CNN, pas au-dessus"),
+        ("S2  CNN standard", stages["S2_CNN_Base_Calibrated"], "Le modèle principal"),
+        ("S3  CNN défendu", defended, "Résiste à FGSM, perd 4 points"),
+        ("S4  Rejeu seul", replay, "Apprend 3 classes de plus, ne résiste à rien"),
+        ("S4  EWC + rejeu", stages["S4_EWC_Continual"], "EWC gêne les nouvelles classes"),
+    ]
+    return [(name, m["acc"], m["ece"], m["rob_acc_003"], text) for name, m, text in names]
+
+
+def _overview_table(root: Path) -> str:
+    rows = _overview_rows(root)
+    best = [max(r[1] for r in rows), min(r[2] for r in rows), max(r[3] for r in rows)]
+    worst = [min(r[1] for r in rows), max(r[2] for r in rows), min(r[3] for r in rows)]
+
+    def number(value: float, column: int, text: str) -> str:
+        tone = "tv-good" if value == best[column] else "tv-bad" if value == worst[column] else ""
+        return f'<td><b class="{tone}">{text}</b></td>'
+
+    body = "".join(
+        f"<tr><td>{name}</td>{number(acc, 0, f'{acc * 100:.2f} %')}{number(ece, 1, f'{ece:.4f}')}"
+        f"{number(fgsm, 2, f'{fgsm * 100:.2f} %')}<td>{text}</td></tr>"
+        for name, acc, ece, fgsm, text in rows
+    )
+    return (
+        '<div class="tv-card"><div class="tv-card-header">Les mêmes 360 images de test à chaque étape (graine 42)</div>'
+        '<table class="tv-table"><thead><tr><th>Modèle</th><th>Exactitude</th><th>Erreur de calibration (ECE)</th>'
+        f"<th>Sous attaque FGSM</th><th>À retenir</th></tr></thead><tbody>{body}</tbody></table>"
+        '<div class="tv-note">Vert : meilleure valeur. Orange : moins bonne. Au hasard : 16.67 %. '
+        "ECE après calibration, sauf EWC + rejeu (calibration refusée).</div></div>"
+    )
+
+
 def build_demo(root: Union[str, Path] = ROOT):
-    """Builds the 5-tab production-grade Gradio Blocks telemetry app."""
+    """Overview plus five tabs: inputs on the left, results on the right, updated on every change."""
+    from src.clip_attn import PROMPT_TEMPLATES
+
     root = Path(root)
     clip_tab = ClipAttentionTab(root)
     simclr_tab = SimCLRTab(root)
@@ -866,366 +833,356 @@ def build_demo(root: Union[str, Path] = ROOT):
     auditor_holder: Dict[str, Any] = {}
 
     def get_auditor():
-        if "auditor" not in auditor_holder:
-            from src.gradio_tab3 import TrustVisionTab3Auditor
+        with MODEL_LOCK:
+            if "auditor" not in auditor_holder:
+                from src.gradio_tab3 import TrustVisionTab3Auditor
 
-            auditor_holder["auditor"] = TrustVisionTab3Auditor(
-                base_checkpoint=str(root / "checkpoints/cnn_base_seed42.pt"),
-                adv_checkpoint=str(root / "checkpoints/cnn_adv_seed42.pt"),
-                device=torch.device("cuda" if torch.cuda.is_available() else "cpu"),
-            )
+                auditor_holder["auditor"] = TrustVisionTab3Auditor(
+                    base_checkpoint=str(root / "checkpoints/cnn_base_seed42.pt"),
+                    adv_checkpoint=str(root / "checkpoints/cnn_adv_seed42.pt"),
+                    device=torch.device("cuda" if torch.cuda.is_available() else "cpu"),
+                )
         return auditor_holder["auditor"]
 
-    def run_tab3(image, model_type, temperature, epsilon, include_ig):
+    def verdict(result: Dict[str, Any], name: str, shown: bool) -> str:
+        confidence = result["confidence"]
+        if result.get("is_ood"):
+            decision = '<span class="tv-pill bad">OPÉRATEUR</span><p>Le filtre juge l\'image anormale.</p>'
+        elif confidence >= TAU_GATE:
+            decision = f'<span class="tv-pill good">TRI AUTOMATIQUE</span><p>Confiance au-dessus du seuil de {TAU_GATE * 100:.2f} %.</p>'
+        else:
+            decision = f'<span class="tv-pill warn">OPÉRATEUR</span><p>Confiance sous le seuil de {TAU_GATE * 100:.2f} %.</p>'
+        return (
+            f'<div class="tv-verdict{" shown" if shown else ""}"><div class="tv-key">{name}</div>'
+            f'<div class="tv-value">{result["predicted_class"]}<small>{confidence * 100:.2f} %</small></div>{decision}</div>'
+        )
+
+    def run_tab3(image, model_type, temperature, epsilon):
         if image is None:
-            return None, None, None, "Sélectionnez un échantillon optique pour lancer l'audit de confiance.", None
+            return "Choisissez une image pour lancer l'analyse.", None, None, None, None
         try:
-            auditor = get_auditor()
-            result = auditor.audit(
-                _to_pil(image),
-                temperature=float(temperature),
-                epsilon=float(epsilon),
-                model_type=model_type,
-                include_ig=bool(include_ig),
-            )
             base = _to_pil(image)
-            cam = _overlay_heatmap(base, result["grad_cam_map"], alpha=0.45, colormap="jet")
-            ig = (
-                _overlay_heatmap(base, result["integrated_gradients_map"], alpha=0.45, colormap="magma")
-                if result.get("integrated_gradients_map") is not None
-                else None
+            results = {
+                key: get_auditor().audit(
+                    base, temperature=float(temperature), epsilon=float(epsilon), model_type=key, include_ig=key == model_type
+                )
+                for key in ("base", "adv")
+            }
+            shown = results[model_type]
+            seen = _to_pil(shown["perturbed_image"])
+            cards = "".join(
+                verdict(results[key], name, key == model_type)
+                for key, name in (("base", "CNN standard (S2)"), ("adv", "CNN défendu (S3)"))
             )
-            probs = result["class_probabilities"]
-
-            conf_val = result["confidence"] * 100
-            tau_gate = 99.40  # derived tau_95 gate
-            if result.get("is_ood", False):
-                route_status = (
-                    f'<span style="color:#ef4444; font-weight:700;">VOIE B (REJET OOD)</span> &mdash; '
-                    f'Échantillon hors-distribution intercepté ({result.get("ood_reason", "Outlier")}) &bull; '
-                    f'D<sub>M</sub> = {result.get("mahalanobis_dist", 0.0):.1f} &gt; {result.get("ood_threshold", 0.0):.1f}'
-                )
-            elif conf_val >= tau_gate:
-                route_status = (
-                    f'<span style="color:#10b981; font-weight:700;">VOIE A (CONFORME)</span> &mdash; Conditionnement continu (confiance {conf_val:.2f}% &ge; &tau;<sub>95</sub> 99.40%)'
-                )
-            else:
-                route_status = (
-                    f'<span style="color:#f59e0b; font-weight:700;">VOIE B (CONTRÔLE)</span> &mdash; Aiguillage opérateur (confiance {conf_val:.2f}% &lt; &tau;<sub>95</sub> 99.40%)'
-                )
-
-            status_color = "#ef4444" if result.get("is_ood") else "#ffffff"
-            conf_color = "#ef4444" if result.get("is_ood") else "#10b981"
-            mahal_color = "#ef4444" if result.get("is_ood") else "#10b981"
-            latency_val = result.get('latency_ms', 0.0)
-            latency_ok = latency_val < 500.0
-            latency_status = "(&lt; 500 ms CONFORME)" if latency_ok else "(&ge; 500 ms NON-CONFORME)"
-            latency_color = "#10b981" if latency_ok else "#ef4444"
-
-            detail = f"""
-<div class="tv-card">
-  <div class="tv-card-header">TÉLÉMÉTRIE D'INSPECTION &mdash; CONTRÔLE QUALITÉ & SÉCURITÉ OOD</div>
-  <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 14px; margin-top: 6px;">
-    <div><span style="color:#94a3b8; font-size:11px; text-transform:uppercase;">Défaut Détecté :</span><br><strong style="color:{status_color}; font-size:15px;">{result.get('ood_label', result['predicted_class'])}</strong></div>
-    <div><span style="color:#94a3b8; font-size:11px; text-transform:uppercase;">Confiance Étalonnée :</span><br><strong style="color:{conf_color}; font-size:15px;">{conf_val:.2f} %</strong></div>
-    <div><span style="color:#94a3b8; font-size:11px; text-transform:uppercase;">Distance Mahalanobis :</span><br><span style="color:{mahal_color}; font-family:monospace; font-weight:700; font-size:13px;">D<sub>M</sub> = {result.get('mahalanobis_dist', 0.0):.1f}</span> <span style="color:#64748b; font-size:11px;">(&le; {result.get('ood_threshold', 0.0):.1f})</span></div>
-    <div><span style="color:#94a3b8; font-size:11px; text-transform:uppercase;">Perturbation FGSM &epsilon; :</span><br><span style="color:#f59e0b; font-family:monospace; font-size:13px;">{result['epsilon_used']:.3f}</span></div>
-    <div><span style="color:#94a3b8; font-size:11px; text-transform:uppercase;">Latence Inférence :</span><br><span style="color:{latency_color}; font-family:monospace; font-weight:700; font-size:13px;">{latency_val:.1f} ms {latency_status}</span></div>
-  </div>
-  <div style="margin-top: 12px; padding-top: 8px; border-top: 1px solid #1f293d; font-size: 12px;">
-    <strong>Décision d'Aiguillage :</strong> {route_status}
-  </div>
-</div>
-"""
-            return probs, _to_pil(result["perturbed_image"]), cam, detail, ig
+            return (
+                f'<div class="tv-verdicts">{cards}</div>',
+                seen.resize((288, 288), Image.NEAREST),
+                _overlay_heatmap(base, shown["grad_cam_map"], alpha=0.45, colormap="jet"),
+                _overlay_heatmap(base, shown["integrated_gradients_map"], alpha=0.45, colormap="magma"),
+                shown["class_probabilities"],
+            )
         except Exception as exc:
-            return None, None, None, f"Anomalie lors de l'exécution de l'audit métrologique ({type(exc).__name__}: {exc}).", None
+            return f"L'analyse a échoué ({type(exc).__name__}: {exc}).", None, None, None, None
 
-    theme = gr.themes.Default(
-        primary_hue=gr.themes.colors.emerald,
-        secondary_hue=gr.themes.colors.cyan,
-        neutral_hue=gr.themes.colors.slate,
-        font=[gr.themes.GoogleFont("Inter"), "-apple-system", "BlinkMacSystemFont", "Segoe UI", "sans-serif"],
-        font_mono=[gr.themes.GoogleFont("JetBrains Mono"), "monospace"],
-    ).set(
-        body_background_fill="#0a0e17",
-        body_background_fill_dark="#0a0e17",
-        block_background_fill="#111827",
-        block_background_fill_dark="#111827",
-        block_border_width="1px",
-        block_border_color="#1f293d",
-        block_border_color_dark="#1f293d",
-        panel_background_fill="#151f32",
-        panel_background_fill_dark="#151f32",
-        input_background_fill="#192339",
-        input_background_fill_dark="#192339",
-        button_primary_background_fill="#059669",
-        button_primary_background_fill_dark="#059669",
-        button_primary_background_fill_hover="#10b981",
-        button_primary_background_fill_hover_dark="#10b981",
-    )
+    def image_input(first: Optional[str] = FIRST_IMAGE) -> gr.Image:
+        image = gr.Image(value=first, type="pil", label="Image à analyser", height=210, sources=["upload", "clipboard"])
+        if SAMPLE_IMAGES:
+            gr.Examples(examples=SAMPLE_IMAGES, inputs=image, label="Images de test, avec leur vraie classe")
+        return image
 
+    def live(components, fn, inputs, outputs) -> None:
+        """Runs fn when the page opens and whenever one of the components changes."""
+        gr.on(
+            [demo.load, *(c.change for c in components)],
+            fn, inputs=inputs, outputs=outputs, trigger_mode="always_last", show_progress="minimal",
+        )
+
+    device_name = "GPU" if torch.cuda.is_available() else "CPU"
     with gr.Blocks(
-        title="TrustVision · Console Télé-Opérée",
-        theme=theme,
+        title="TrustVision | Console d'inspection",
+        theme=_build_theme(),
         css=CUSTOM_CSS,
         js="() => { document.body.classList.add('dark'); }",
     ) as demo:
-
-        # Master Header
         gr.HTML(
-            """
-            <div class="tv-header">
-              <div>
-                <div class="tv-badge">TRUSTVISION CORE v2.4</div>
-                <h1 class="tv-title">Station de Contrôle Qualité Surfacique (NEU-CLS)</h1>
-                <p class="tv-subtitle">Inspection optique automatisée des défauts d'acier laminé &mdash; Modèles S0 à S5</p>
+            f"""
+            <div class="tv-topbar tv-plain">
+              <div class="tv-brand">
+                <div class="tv-brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7 12 3l8 4v10l-8 4-8-4zM4 7l8 4 8-4m-8 4v10M8 5l8 4v5l-4 2"/></svg></div>
+                <div><div class="tv-wordmark">TrustVision</div><div class="tv-brand-caption">INSPECTION DE SURFACES D'ACIER</div></div>
+              </div>
+              <h1 class="tv-page-title">Console d'inspection NEU-CLS</h1>
+              <div class="tv-top-actions">
+                <a href="factory-line" target="_blank" rel="noopener" class="tv-link-btn">Ligne de tri 3D {LINE_ICON}</a>
+                <span class="tv-status"><i></i>Modèles sur {device_name}</span>
               </div>
             </div>
-            """
+            """,
+            elem_classes="tv-plain",
         )
 
-        # ------------------------------------------------------------------
-        # Tab 1 - CLIP & Attention
-        # ------------------------------------------------------------------
-        with gr.Tab("01 · DÉTECTION ZERO-SHOT & ATTENTION (VLM)"):
-            gr.Markdown(
-                "**Modèle de Fondation Vision-Langage (OpenAI ViT-B/32)** &mdash; "
-                "Évaluation de la transférabilité zero-shot sur défauts métallurgiques et extraction de l'attention spatiale multi-couches."
-            )
-            with gr.Row():
-                clip_image = gr.Image(type="pil", label="Échantillon surfacique (NEU-CLS)")
-                clip_overlay = gr.Image(type="pil", label="Carte d'attention spatiale (CLS → Patchs)")
-            clip_prompt = gr.Textbox(
-                value="a close-up photo of a steel sheet surface showing {defect}",
-                label="Gabarit sémantique ({defect} : classe de défaut ciblée)",
-            )
-            clip_button = gr.Button("Exécuter l'analyse spatio-sémantique", variant="primary")
-            clip_scores = gr.Label(num_top_classes=6, label="Distribution des probabilités Zero-Shot")
-            clip_note = gr.HTML()
-
-            gr.Examples(
-                examples=SAMPLE_IMAGES,
-                inputs=clip_image,
-                label="Échantillons de référence",
-            )
-
-            clip_button.click(
-                clip_tab.analyze,
-                inputs=[clip_image, clip_prompt],
-                outputs=[clip_overlay, clip_scores, clip_note],
-            )
-
-        # ------------------------------------------------------------------
-        # Tab 2 - SimCLR Label Efficiency
-        # ------------------------------------------------------------------
-        with gr.Tab("02 · EFFICACITÉ D'ANNOTATION (SimCLR)"):
-            gr.Markdown(
-                "**Apprentissage Auto-Supervisé Contrastif (SimCLR)** &mdash; "
-                "Benchmarking sous contrainte d'annotation labellisée (1 %, 5 %, 10 %, 100 %) vs modèle supervisé direct."
-            )
-            simclr_plot = gr.Plot(value=simclr_tab.label_efficiency_figure(), label="Télémétrie S1")
-            with gr.Row():
-                simclr_image = gr.Image(type="pil", label="Échantillon surfacique (NEU-CLS)")
-                simclr_probs = gr.Label(num_top_classes=6, label="Probabilités d'appartenance de classe")
-            simclr_choice = gr.Dropdown(
-                choices=list(simclr_tab.choices.keys()) or ["Aucun point de contrôle disponible"],
-                value=(list(simclr_tab.choices.keys())[0] if simclr_tab.choices else None),
-                label="Point de contrôle & Régime d'étiquetage",
-            )
-            simclr_button = gr.Button("Évaluer l'échantillon sur le modèle sélectionné", variant="primary")
-            simclr_detail = gr.HTML()
-
-            gr.Examples(
-                examples=SAMPLE_IMAGES,
-                inputs=simclr_image,
-                label="Échantillons de référence",
-            )
-
-            simclr_button.click(
-                simclr_tab.predict,
-                inputs=[simclr_image, simclr_choice],
-                outputs=[simclr_probs, simclr_detail],
-            )
-
-        # ------------------------------------------------------------------
-        # Tab 3 - Trust Audit & FGSM
-        # ------------------------------------------------------------------
-        with gr.Tab("03 · AUDIT DE CONFIANCE & DÉFENSE FGSM"):
-            gr.Markdown(
-                "**Audit Métrologique & Résilience Adversariale** &mdash; "
-                "Calibration bayésienne (Temperature Scaling), explicabilité visuelle (Grad-CAM & Integrated Gradients) et stress-test FGSM."
-            )
-            with gr.Row():
-                tab3_image = gr.Image(type="pil", label="Échantillon optique nominal (NEU-CLS)")
-                tab3_perturbed = gr.Image(type="pil", label="Échantillon sous perturbation FGSM")
-            with gr.Row():
-                tab3_model = gr.Radio(
-                    choices=[("CNN Standard (Baseline)", "base"), ("CNN Renforcé (Défense Adversariale)", "adv")],
-                    value="base",
-                    label="Architecture & Régime de Défense",
-                )
-                tab3_temperature = gr.Slider(0.1, 3.0, value=1.0, step=0.05, label="Facteur d'échelle T (Temperature Scaling)")
-                tab3_epsilon = gr.Slider(0.0, 0.10, value=0.03, step=0.005, label="Budget de perturbation FGSM (ε)")
-                tab3_ig = gr.Checkbox(value=True, label="Attribution axiomatique (Integrated Gradients)")
-            tab3_button = gr.Button("Lancer l'audit de confiance complet", variant="primary")
-            with gr.Row():
-                tab3_probs = gr.Label(num_top_classes=6, label="Distribution des probabilités étalonnées")
-                tab3_cam = gr.Image(type="pil", label="Explicabilité spatiale Grad-CAM")
-                tab3_ig_map = gr.Image(type="pil", label="Attribution d'importance Integrated Gradients")
-            tab3_detail = gr.HTML()
-
-            gr.Examples(
-                examples=SAMPLE_IMAGES,
-                inputs=tab3_image,
-                label="Échantillons de référence",
-            )
-
-            tab3_button.click(
-                run_tab3,
-                inputs=[tab3_image, tab3_model, tab3_temperature, tab3_epsilon, tab3_ig],
-                outputs=[tab3_probs, tab3_perturbed, tab3_cam, tab3_detail, tab3_ig_map],
-            )
-
-        # ------------------------------------------------------------------
-        # Tab 4 - EWC Continual Learning
-        # ------------------------------------------------------------------
-        with gr.Tab("04 · EXTENSION CONTINUE & REPLAY (EWC)"):
-            gr.Markdown(
-                "**Préservation Synaptique & Apprentissage Incrémental (EWC)** &mdash; "
-                "Atténuation de l'oubli catastrophique lors de l'extension de détection (Tâche 1: 3 classes &rarr; Tâche 2: 6 classes en configuration Single-Head)."
-            )
-            with gr.Row():
-                ewc_strategy = gr.Dropdown(
-                    choices=list(EWC_STRATEGIES.keys()),
-                    value="EWC régularisé (paramètre λ)",
-                    label="Stratégie de rétention synaptique",
-                )
-                ewc_lambda = gr.Slider(
-                    0,
-                    3,
-                    value=2,
-                    step=1,
-                    label="Pondération de rigidité Fisher λ (0: 0.1 · 1: 1.0 · 2: 10.0 · 3: 100.0)",
-                )
-            with gr.Row():
-                ewc_metrics = gr.Markdown(ewc_tab.metrics_markdown("EWC régularisé (paramètre λ)", 2))
-                ewc_plot = gr.Plot(value=ewc_tab.bar_figure("EWC régularisé (paramètre λ)", 2), label="Partition d'exactitude")
-            ewc_table = gr.Dataframe(
-                headers=["Stratégie", "Paramètre λ", "Exactitude Globale", "Classes Antérieures", "Classes Récentes", "Taux d'Oubli", "Erreur ECE"],
-                value=ewc_tab.comparison_table(),
-                label="Matrice Comparative Complète (Protocole S4)",
-                interactive=False,
-            )
-            with gr.Row():
-                ewc_image = gr.Image(type="pil", label="Échantillon surfacique (NEU-CLS)")
-                ewc_probs = gr.Label(num_top_classes=6, label="Probabilités prédites par la stratégie")
-            ewc_button = gr.Button("Inférence avec la configuration sélectionnée", variant="primary")
-            ewc_detail = gr.HTML()
-
-            gr.Examples(
-                examples=SAMPLE_IMAGES,
-                inputs=ewc_image,
-                label="Échantillons de référence",
-            )
-
-            for control in (ewc_strategy, ewc_lambda):
-                control.change(
-                    lambda strategy, index: (
-                        ewc_tab.metrics_markdown(strategy, index),
-                        ewc_tab.bar_figure(strategy, index),
+        with gr.Tabs(selected="accueil") as tabs:
+            with gr.Tab("Vue d'ensemble", id="accueil"):
+                gr.HTML(
+                    _heading(
+                        "LE PROJET EN UNE PAGE",
+                        "Un modèle précis ne suffit pas : on mesure aussi le doute, les attaques et l'oubli",
+                        "Six défauts d'acier, 1 800 images (NEU-CLS), un seul découpage. Chaque étape répond à une question.",
                     ),
-                    inputs=[ewc_strategy, ewc_lambda],
-                    outputs=[ewc_metrics, ewc_plot],
+                    elem_classes="tv-plain",
                 )
-            ewc_button.click(
-                ewc_tab.predict,
-                inputs=[ewc_image, ewc_strategy, ewc_lambda],
-                outputs=[ewc_probs, ewc_detail],
+                steps = [
+                    ("S0", "CLIP", "99.44 %", "avec une sonde linéaire, contre 25.56 % à partir de phrases", "clip", "Tester des phrases"),
+                    ("S1", "SimCLR", "73.24 %", "avec 12 images étiquetées. Un CNN assez entraîné fait aussi bien : 73.70 %", "simclr", "Voir les courbes"),
+                    ("S2", "CNN calibré", "98.06 %", "avec 390 438 paramètres, et une confiance fiable (ECE 0.0121)", "confiance", "Analyser une image"),
+                    ("S3", "CNN défendu", "76.11 %", "sous attaque FGSM, contre 21.11 % sans défense. Face à PGD : 30.00 %", "confiance", "Lancer l'attaque"),
+                    ("S4", "3 → 6 classes", "93.06 %", "en gardant 40 images par ancienne classe. Avec EWC en plus : 86.39 %", "continu", "Comparer"),
+                ]
+                shortcuts = []
+                with gr.Row(equal_height=True):
+                    for code, name, figure, text, target, action in steps:
+                        with gr.Column(min_width=190, elem_classes="tv-step-column"):
+                            gr.HTML(
+                                f'<div class="tv-step tv-plain"><div class="tv-step-name"><span>{code}</span>{name}</div>'
+                                f'<div class="tv-step-figure">{figure}</div><div class="tv-step-text">{text.replace(" %", "&nbsp;%").replace(" :", "&nbsp;:")}</div></div>',
+                                elem_classes="tv-plain",
+                            )
+                            shortcuts.append((gr.Button(action, size="sm"), target, 0.03 if code == "S3" else 0.0))
+                gr.HTML(_overview_table(root), elem_classes="tv-plain")
+
+            with gr.Tab("01  CLIP et attention", id="clip"):
+                gr.HTML(
+                    _heading(
+                        "THÈMES 1 ET 4 · S0",
+                        "CLIP voit les défauts, mais ne sait pas les nommer",
+                        "Changez la phrase : la réponse bouge, sans devenir fiable. La carte montre où CLIP porte son attention.",
+                    ),
+                    elem_classes="tv-plain",
+                )
+                with gr.Row():
+                    with gr.Column(scale=4, min_width=340):
+                        clip_image = image_input()
+                        clip_prompt = gr.Dropdown(
+                            choices=list(PROMPT_TEMPLATES.values()),
+                            value=PROMPT_TEMPLATES["P1_Minimal"],
+                            allow_custom_value=True,
+                            label="Phrase donnée à CLIP ({defect} devient chaque défaut)",
+                        )
+                    with gr.Column(scale=7):
+                        with gr.Row():
+                            clip_overlay = gr.Image(type="pil", label="Attention de CLIP, moyenne des 12 couches", height=330, interactive=False)
+                            clip_scores = gr.Label(num_top_classes=6, label="Réponse de CLIP")
+                        clip_note = gr.HTML(elem_classes="tv-plain")
+                live([clip_image, clip_prompt], clip_tab.analyze, [clip_image, clip_prompt], [clip_overlay, clip_scores, clip_note])
+
+            with gr.Tab("02  SimCLR", id="simclr"):
+                gr.HTML(
+                    _heading(
+                        "THÈME 8 · S1",
+                        "SimCLR ne bat pas un CNN entraîné assez longtemps",
+                        "15 époques sur 12 images ne font que 15 pas de gradient. Avec 200 pas, le CNN rattrape SimCLR (losanges verts).",
+                    ),
+                    elem_classes="tv-plain",
+                )
+                with gr.Row():
+                    with gr.Column(scale=4, min_width=340):
+                        simclr_image = image_input()
+                        simclr_choice = gr.Dropdown(
+                            choices=list(simclr_tab.choices.keys()) or ["Aucun modèle disponible"],
+                            value=(list(simclr_tab.choices.keys())[0] if simclr_tab.choices else None),
+                            label="Modèle, et son exactitude sur le test",
+                        )
+                    with gr.Column(scale=7):
+                        gr.Plot(value=simclr_tab.label_efficiency_figure(), show_label=False)
+                        simclr_probs = gr.Label(num_top_classes=3, label="Réponse du modèle choisi sur cette image")
+                live(
+                    [simclr_image, simclr_choice],
+                    lambda image, choice: simclr_tab.predict(image, choice)[0],
+                    [simclr_image, simclr_choice], simclr_probs,
+                )
+
+            with gr.Tab("03  Confiance et attaque", id="confiance"):
+                gr.HTML(
+                    _heading(
+                        "THÈMES 9 ET 11 · S2 ET S3",
+                        "Une image, deux modèles, une décision",
+                        "Augmentez ε et regardez qui se trompe. Ces six images montrent bien l'effet ; sur tout le test, le CNN défendu garde 76 % à ε = 0.03.",
+                    ),
+                    elem_classes="tv-plain",
+                )
+                with gr.Row():
+                    with gr.Column(scale=4, min_width=340):
+                        tab3_image = image_input()
+                        with gr.Row():
+                            tab3_epsilon = gr.Slider(0.0, 0.10, value=0.0, step=0.005, label="Attaque ε", min_width=150)
+                            tab3_temperature = gr.Slider(0.1, 3.0, value=0.93, step=0.01, label="Température T", min_width=150)
+                        tab3_model = gr.Radio(
+                            choices=[("CNN standard (S2)", "base"), ("CNN défendu (S3)", "adv")],
+                            value="base",
+                            label="Cartes et probabilités affichées pour",
+                        )
+                    with gr.Column(scale=7):
+                        tab3_detail = gr.HTML(elem_classes="tv-plain")
+                        with gr.Row():
+                            tab3_perturbed = gr.Image(type="pil", label="Image vue par le modèle", height=230, interactive=False)
+                            tab3_cam = gr.Image(type="pil", label="Grad-CAM", height=230, interactive=False)
+                            tab3_ig_map = gr.Image(type="pil", label="Integrated Gradients", height=230, interactive=False)
+                        tab3_probs = gr.Label(num_top_classes=3, label="Probabilités")
+                tab3_inputs = [tab3_image, tab3_model, tab3_temperature, tab3_epsilon]
+                live(tab3_inputs, run_tab3, tab3_inputs, [tab3_detail, tab3_perturbed, tab3_cam, tab3_ig_map, tab3_probs])
+
+            with gr.Tab("04  Apprentissage continu", id="continu"):
+                gr.HTML(
+                    _heading(
+                        "THÈME 13 · S4",
+                        "Apprendre trois défauts de plus sans oublier les trois premiers",
+                        "Essayez les stratégies dans l'ordre : sans protection tout s'efface, EWC en sauve peu, le rejeu suffit.",
+                    ),
+                    elem_classes="tv-plain",
+                )
+                with gr.Row():
+                    with gr.Column(scale=4, min_width=340):
+                        ewc_strategy = gr.Radio(
+                            choices=[
+                                ("Sans protection", "Ajustement naïf (sans mémoire)"),
+                                ("EWC", "EWC régularisé (paramètre λ)"),
+                                ("EWC + rejeu", "EWC + Replay mémoire (λ = 10)"),
+                                ("Rejeu seul", "Replay d'expérience seul"),
+                            ],
+                            value="Ajustement naïf (sans mémoire)",
+                            label="Stratégie",
+                        )
+                        ewc_lambda = gr.Radio(
+                            choices=[(f"λ = {value:g}", i) for i, value in enumerate(EWC_LAMBDAS)],
+                            value=2, label="Force de la pénalité EWC", visible=False,
+                        )
+                        # An old class: the forgetting shows at once.
+                        ewc_image = image_input(SAMPLE_IMAGES[0][0] if SAMPLE_IMAGES else None)
+                    with gr.Column(scale=7):
+                        with gr.Row():
+                            with gr.Column(scale=3, min_width=300):
+                                ewc_plot = gr.Plot(show_label=False)
+                            with gr.Column(scale=2, min_width=240):
+                                ewc_metrics = gr.Markdown(elem_classes="tv-metrics")
+                        ewc_probs = gr.Label(num_top_classes=3, label="Réponse du modèle sur cette image")
+                with gr.Accordion("Comparer les sept stratégies", open=False):
+                    gr.Dataframe(
+                        headers=["Stratégie", "λ", "Exactitude", "Anciennes classes", "Nouvelles classes", "Oubli", "ECE"],
+                        value=ewc_tab.comparison_table(),
+                        interactive=False,
+                    )
+                ewc_strategy.change(
+                    lambda strategy: gr.update(visible=strategy == "EWC régularisé (paramètre λ)"),
+                    inputs=ewc_strategy, outputs=ewc_lambda, show_progress="hidden",
+                )
+                live(
+                    [ewc_strategy, ewc_lambda],
+                    lambda strategy, index: (ewc_tab.metrics_markdown(strategy, index), ewc_tab.bar_figure(strategy, index)),
+                    [ewc_strategy, ewc_lambda], [ewc_metrics, ewc_plot],
+                )
+                ewc_inputs = [ewc_image, ewc_strategy, ewc_lambda]
+                live(ewc_inputs, lambda *values: ewc_tab.predict(*values)[0], ewc_inputs, ewc_probs)
+
+            with gr.Tab("05  Ligne de tri 3D (bonus)", id="ligne"):
+                gr.HTML(
+                    _heading(
+                        "BONUS",
+                        "La même décision, sur une ligne de tri",
+                        "24 tôles défilent, dont 17 portent une vraie image de test analysée par le modèle S2. La mécanique est simulée.",
+                    )
+                    + f"""
+                    <div class="tv-dispatch-panel tv-plain">
+                      <a href="factory-line" target="_blank" rel="noopener" class="tv-launch-btn">Ouvrir la ligne de tri {LINE_ICON}</a>
+                      <div class="tv-spec-grid">
+                        <div class="tv-spec-item"><div class="tv-spec-key">Seuil de confiance</div><div class="tv-spec-val tv-warn">99.40 %</div>
+                          <div class="tv-spec-desc">70 % des images de test triées seules, sans aucune des 7 erreurs du modèle</div></div>
+                        <div class="tv-spec-item"><div class="tv-spec-key">Au-dessus du seuil</div><div class="tv-spec-val tv-good">Tri automatique</div>
+                          <div class="tv-spec-desc">La tôle est poussée vers la baie de son défaut : retouche, outillage ou rebut</div></div>
+                        <div class="tv-spec-item"><div class="tv-spec-key">En dessous, ou image anormale</div><div class="tv-spec-val tv-bad">Opérateur</div>
+                          <div class="tv-spec-desc">La ligne s'arrête et attend votre décision</div></div>
+                      </div>
+                      <div class="tv-kbd-list">
+                        <span><kbd>1</kbd> à <kbd>9</kbd> vues caméra</span><span><kbd>Espace</kbd> pause</span><span><kbd>.</kbd> pas à pas</span>
+                        <span><kbd>Clic droit</kbd> déplacer</span><span><kbd>Molette</kbd> zoom</span>
+                      </div>
+                    </div>
+                    """,
+                    elem_classes="tv-plain",
+                )
+
+        # S2 opens the audit without attack, S3 with it.
+        for button, target, epsilon in shortcuts:
+            button.click(
+                lambda target=target, epsilon=epsilon: (gr.Tabs(selected=target), epsilon),
+                outputs=[tabs, tab3_epsilon], show_progress="hidden",
             )
 
-        # ------------------------------------------------------------------
-        # Tab 5 - Inspection & Tri Automatisé
-        # ------------------------------------------------------------------
-        with gr.Tab("05 · INSPECTION & TRI AUTOMATISÉ"):
-            gr.HTML(
-                """
-                <div class="tv-dispatch-panel">
-                  <div class="tv-dispatch-header">
-                    <div>
-                      <div class="tv-station-id">POSTE DE CONTRÔLE OPTIQUE & TRI PNEUMATIQUE</div>
-                      <div class="tv-dispatch-title">Ligne d'Inspection & Tri Automatisé</div>
-                      <div class="tv-dispatch-sub">Simulation physique Three.js WebGL (60 FPS) &bull; Convoyeur 0.85 m/s &bull; Aiguilleur bistable piloté par seuil bayésien &tau;<sub>95</sub> = 0.9940</div>
-                    </div>
-                    <div>
-                      <a href="/file=factory_line/index.html" target="_blank" class="tv-launch-btn">
-                        <span>Ouvrir la Ligne de Tri</span>
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>
-                      </a>
-                    </div>
-                  </div>
-
-                  <div class="tv-spec-grid">
-                    <div class="tv-spec-item">
-                      <div class="tv-spec-key">SEUIL DE CONFIANCE &tau;<sub>95</sub></div>
-                      <div class="tv-spec-val highlight-green">0.9940</div>
-                      <div class="tv-spec-desc">Couverture autonome 95% certifiée sans faux négatif</div>
-                    </div>
-                    <div class="tv-spec-item">
-                      <div class="tv-spec-key">VOIE A &mdash; CONFORME</div>
-                      <div class="tv-spec-val">Conditionnement</div>
-                      <div class="tv-spec-desc">Évacuation continue haute cadence (confiance &ge; 0.9940)</div>
-                    </div>
-                    <div class="tv-spec-item">
-                      <div class="tv-spec-key">VOIE B &mdash; CONTRÔLE</div>
-                      <div class="tv-spec-val highlight-amber">Aiguillage Vérin</div>
-                      <div class="tv-spec-desc">Déviation opérateur si confiance &lt; 0.9940 ou perturbation FGSM</div>
-                    </div>
-                    <div class="tv-spec-item">
-                      <div class="tv-spec-key">CAPTEUR OPTIQUE</div>
-                      <div class="tv-spec-val highlight-cyan">4K PBR Zénithal</div>
-                      <div class="tv-spec-desc">Inspection linéaire synchrone à 60 FPS avec éclairage rasant</div>
-                    </div>
-                  </div>
-
-                  <div class="tv-controls-bar">
-                    <div class="tv-controls-label">COMMANDES OPÉRATEUR :</div>
-                    <div class="tv-kbd-list">
-                      <span class="tv-kbd-entry"><kbd>1</kbd>&ndash;<kbd>6</kbd> Vues caméra</span>
-                      <span class="tv-kbd-entry"><kbd>Espace</kbd> Pause/Reprise</span>
-                      <span class="tv-kbd-entry"><kbd>.</kbd> Pas-à-pas</span>
-                      <span class="tv-kbd-entry"><kbd>Clic Droit + Glisser</kbd> Panoramique</span>
-                      <span class="tv-kbd-entry"><kbd>Molette</kbd> Zoom</span>
-                    </div>
-                  </div>
-                </div>
-                """
-            )
-
-        # Master Footer
         gr.HTML(
             """
-            <div class="tv-footer">
-              <div>TRUSTVISION CORE v2.4 &mdash; Inspection Qualité Surfacique NEU-CLS</div>
-              <div>Bancs de tests automatisés : <code>pytest (94/94)</code> &bull; <code>mechanics (7/7)</code> &bull; <code>OOD certifié (FPR &lt; 0.3%)</code></div>
+            <div class="tv-footer tv-plain">
+              <div>TrustVision &middot; ENSA de Fès &middot; IA Avancée</div>
+              <div>Yassine Elboukili &middot; Mohammed Boukharta &middot; Oussama El Hilali</div>
             </div>
-            """
+            """,
+            elem_classes="tv-plain",
         )
 
+    def preload() -> None:
+        """Loads every model, so that nothing is left to load during the demo."""
+        if FIRST_IMAGE is None:
+            return
+        image = Image.open(FIRST_IMAGE)
+        clip_tab.analyze(image, PROMPT_TEMPLATES["P1_Minimal"])
+        run_tab3(image, "adv", 0.93, 0.03)
+        for choice in simclr_tab.choices:
+            simclr_tab.predict(image, choice)
+        for strategy in EWC_STRATEGIES:
+            for index in range(len(EWC_LAMBDAS)):
+                ewc_tab.predict(image, strategy, index)
+
+    demo.preload = preload
+
+    # Notebooks start the demo with launch() instead of create_app().
+    launch = demo.launch
+
+    def launch_with_line(*args, prevent_thread_lock: bool = False, **kwargs):
+        result = launch(*args, prevent_thread_lock=True, **kwargs)
+        add_line_routes(demo.app, root)
+        if not prevent_thread_lock:
+            demo.block_thread()
+        return result
+
+    demo.launch = launch_with_line
     return demo
 
 
-def main() -> None:
-    demo = build_demo()
-    app = FastAPI(title="TrustVision")
+def add_line_routes(app: FastAPI, root: Union[str, Path] = ROOT) -> None:
+    """Serves the 3D line on /factory-line and the inspection it calls on /predict."""
+    add_predict_route(app, LineInspector(root))
 
     @app.api_route("/factory-line", methods=["GET", "HEAD"])
     def serve_factory_line():
         html_path = ROOT / "factory_line/index.html"
-        return FileResponse(html_path, media_type="text/html")
+        # Without this, browsers keep showing an older build of the line.
+        return FileResponse(html_path, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
-    app = gr.mount_gradio_app(app, demo, path="/")
+
+def create_app(root: Union[str, Path] = ROOT, preload: bool = False) -> FastAPI:
+    """FastAPI app: 3D line on /factory-line, inspection on /predict, Gradio on /."""
+    demo = build_demo(root)
+    if preload:
+        demo.preload()
+    app = FastAPI(title="TrustVision")
+    add_line_routes(app, root)
+    return gr.mount_gradio_app(app, demo, path="/")
+
+
+def main() -> None:
     import uvicorn
+
+    print("TrustVision : chargement des modèles...")
+    app = create_app(preload=True)
+    print("TrustVision : prêt sur http://localhost:7860")
     uvicorn.run(app, host="0.0.0.0", port=7860)
 
 

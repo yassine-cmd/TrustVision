@@ -9,6 +9,7 @@ Tests all 5 telemetry tabs and UI callbacks WITHOUT launching a live web server:
 5. Tab 5 / Blocks: Complete gr.Blocks wiring, dependency graph, and input/output contracts.
 """
 
+import json
 from pathlib import Path
 import numpy as np
 import pytest
@@ -69,7 +70,7 @@ def test_tab1_clip_prompt_slider_contract(sample_steel_pil, prompt_tpl):
     assert abs(prob_sum - 1.0) < 0.01, f"Zero-shot probabilities must sum to 1.0 (got {prob_sum})."
 
     assert isinstance(note, str) and len(note) > 0, "Telemetry card note must be non-empty."
-    assert "ATTENTION SPATIALE" in note
+    assert "Avec cette phrase" in note
 
 
 @pytest.mark.ui
@@ -78,7 +79,7 @@ def test_tab1_clip_handles_none_image():
     overlay, scores, note = tab.analyze(None, "a photo of {class}")
     assert overlay is None
     assert scores is None
-    assert "Sélectionnez" in note
+    assert "Choisissez" in note
 
 
 # ---------------------------------------------------------------------------
@@ -105,7 +106,7 @@ def test_tab2_simclr_predict_contract(sample_steel_pil):
     assert probs is not None, "Class probabilities must be returned."
     assert len(probs) == len(NEU_CLASSES)
     assert abs(sum(probs.values()) - 1.0) < 0.01
-    assert "RÉSULTAT D'INFÉRENCE" in detail
+    assert "Défaut prédit" in detail
 
 
 @pytest.mark.ui
@@ -229,3 +230,25 @@ def test_gradio_blocks_architecture_and_wiring():
     for dep in dependencies:
         assert len(dep.get("inputs", [])) >= 0
         assert len(dep.get("outputs", [])) >= 0
+
+
+@pytest.mark.ui
+@pytest.mark.skipif(not (ROOT / "data/NEU-CLS").exists(), reason="NEU-CLS dataset not present")
+def test_example_images_come_from_the_test_split():
+    from src.gradio_app import SAMPLE_IMAGES
+
+    split = json.loads((ROOT / "configs/splits.json").read_text(encoding="utf-8"))["seeds"]["42"]
+    names = ["/".join(Path(row[0]).parts[-2:]) for row in SAMPLE_IMAGES]
+    assert len(names) == 6
+    assert set(names) <= set(split["test_files"])
+
+
+@pytest.mark.ui
+def test_overview_matches_the_result_files():
+    from src.gradio_app import _overview_rows, _overview_table
+
+    rows = {name: (acc, ece, fgsm) for name, acc, ece, fgsm, _ in _overview_rows(ROOT)}
+    assert rows["S2  CNN standard"] == pytest.approx((0.9806, 0.0121, 0.2111), abs=1e-4)
+    assert rows["S3  CNN défendu"] == pytest.approx((0.9389, 0.0307, 0.7611), abs=1e-4)
+    assert rows["S4  Rejeu seul"] == pytest.approx((0.9306, 0.0266, 0.0722), abs=1e-4)
+    assert "93.06 %" in _overview_table(ROOT)

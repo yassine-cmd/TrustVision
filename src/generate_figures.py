@@ -62,12 +62,12 @@ def generate_all_figures():
     ax.grid(True, linestyle=":", alpha=0.6)
     ax.legend(frameon=True, facecolor="#f8f9fa", edgecolor="#bdc3c7", fontsize=10)
 
-    # Annotate gain at 0.03
+    # Annotate gain at 0.03 (placed in clear space away from legend)
     gain = s3["rob_acc_003_comparison"]["absolute_gain"] * 100
     ax.annotate(
         f"+{gain:.1f}% de gain\nà eps=0.03",
         xy=(0.03, s3["rob_acc_003_comparison"]["adv_trained"] * 100),
-        xytext=(0.045, 82),
+        xytext=(0.042, 62),
         arrowprops=dict(facecolor="#27ae60", shrink=0.05, width=1.5, headwidth=6),
         fontweight="bold",
         color="#27ae60",
@@ -77,6 +77,7 @@ def generate_all_figures():
     plt.tight_layout()
     fig1_path = output_dir / "fgsm_robustness_curve.png"
     plt.savefig(fig1_path)
+    plt.savefig(fig1_path.with_suffix(".pdf"))
     plt.close()
     print(f"  -> Saved {fig1_path}")
 
@@ -116,6 +117,7 @@ def generate_all_figures():
     plt.tight_layout()
     fig2_path = output_dir / "calibration_reliability_diagrams.png"
     plt.savefig(fig2_path)
+    plt.savefig(fig2_path.with_suffix(".pdf"))
     plt.close()
     print(f"  -> Saved {fig2_path}")
 
@@ -157,6 +159,7 @@ def generate_all_figures():
     plt.tight_layout()
     fig3_path = output_dir / "xai_gradcam_vs_ig.png"
     plt.savefig(fig3_path)
+    plt.savefig(fig3_path.with_suffix(".pdf"))
     plt.close()
     print(f"  -> Saved {fig3_path}")
 
@@ -197,6 +200,7 @@ def generate_all_figures():
     plt.tight_layout()
     fig4_path = output_dir / "intra_pipeline_xai_stability.png"
     plt.savefig(fig4_path)
+    plt.savefig(fig4_path.with_suffix(".pdf"))
     plt.close()
     print(f"  -> Saved {fig4_path}")
 
@@ -291,6 +295,7 @@ def generate_all_figures():
     plt.tight_layout(rect=[0, 0.03, 1, 0.95])
     fig5_path = output_dir / "trustvision_member_b_dashboard.png"
     plt.savefig(fig5_path)
+    plt.savefig(fig5_path.with_suffix(".pdf"))
     plt.close()
     print(f"  -> Saved {fig5_path}")
 

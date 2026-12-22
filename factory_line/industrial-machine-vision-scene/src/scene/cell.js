@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { G, BELT_PERIMETER, beltPose, shaftAngles, X_CHAIN, Y_CHAIN, zCarrierPosition,
-  rejectRollerX, outRollerZ, support, lerp } from './mechanics.js';
+import { G, BAYS, BELT_PERIMETER, beltPose, shaftAngles, X_CHAIN, Y_CHAIN, zCarrierPosition,
+  rejectRollerX, outRollerZ, support, scissorPose, LIFT, STAGE, slideHeight, lerp } from './mechanics.js';
 import { bar, batch, box, dragChain, extrusion, fitting, ink, matte, mesh, pin, tag, wire } from './fabrication.js';
 import { texture } from './surfaces.js';
 
@@ -14,6 +14,7 @@ const PUSH_Y = .853;
 const railX = .466;
 const gantryX = .566;
 const RAIL_Y = .738;
+const MAST_Z = -.425; // picker mast, measured from the gantry beam
 
 function materials() {
   return {
@@ -24,7 +25,8 @@ function materials() {
     blue: matte(0x437080, .43, .34), brass: matte(0xb68953, .34, .62), 
     hose: matte(0x356373, .47, .12), line: matte(0x252c2c, .65, .13), 
     shell: matte(0x53606a, .61, .32), cage: matte(0x899194, .56, .35), cabinet: matte(0x71808a, .53, .28),
-    sign: matte(0xd3a150, .7, .04), glowGreen: ink(0x83e1af), glowAmber: ink(0xfcc561), glowRed: ink(0xfe745d),
+    sign: matte(0xd3a150, .7, .04), glowGreen: ink(0x83e1af), glowAmber: ink(0xfcc561), glowRed: ink(0xfe745d), red: matte(0xb8322a, .42, .08),
+    clear: new T.MeshStandardMaterial({ color: 0xb9d3da, roughness: .12, metalness: 0, transparent: true, opacity: .13, depthWrite: false }),
   };
 }
 
@@ -82,7 +84,7 @@ function opticalFill(mat) {
 
 function patternedFloor(g, M, kit) {
   const floorMat = new T.MeshStandardMaterial({ map: kit.floor, color: 0x7f8b92, roughness: .94, metalness: .04 });
-  const floor = mesh(g, new T.PlaneGeometry(26.4, 26.4), floorMat, [0, -.006, 0], false);
+  const floor = mesh(g, new T.PlaneGeometry(26.4, 26.4), floorMat, [0, -.0035, 0], false);
   floor.rotation.x = -PI / 2;
   const lineMat = matte(0x786447, .86, .03);
   for (const x of [-2.32, 2.70]) box(g, [.024, .002, 8.57], [x, -.003, .59], lineMat, 0, false);
@@ -90,9 +92,9 @@ function patternedFloor(g, M, kit) {
   for (let z = -3.65; z <= 4.8; z += .49) box(g, [.024, .002, .247], [-2.73, -.003, z], lineMat, 0, false);
   const floorDecal = texture((ctx, w, h) => {
     ctx.strokeStyle = '#c3a2708e'; ctx.lineWidth = 2; ctx.strokeRect(7, 7, w - 14, h - 14);
-    ctx.fillStyle = '#cbb38ea6'; ctx.font = 'bold 44px monospace'; ctx.fillText('LINE 04', 23, 55);
+    ctx.fillStyle = '#cbb38ea6'; ctx.font = 'bold 44px monospace'; ctx.fillText('CONTRÔLE', 23, 55);
     ctx.strokeStyle = '#c7a368ae'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(319, 30); ctx.lineTo(339, 45); ctx.lineTo(319, 60); ctx.stroke();
-    ctx.font = 'bold 16px monospace'; ctx.fillText('OPERATOR AISLE', 26, 79);
+    ctx.font = 'bold 16px monospace'; ctx.fillText('ALLÉE OPÉRATEUR', 26, 79);
   }, 368, 96);
   const label = mesh(g, new T.PlaneGeometry(1.52, .41), new T.MeshStandardMaterial({ map: floorDecal, transparent: true, depthWrite: false, roughness: .95 }),
     [-2.56, .001, 1.90], false);
@@ -108,9 +110,14 @@ function patternedFloor(g, M, kit) {
   box(g, [.063, .84, 15.6], [4.61, .43, 1.2], hall, .008, false);
   box(g, [.09, .042, 15.6], [4.52, .88, 1.2], column, 0, false);
   for (const z of [-5.55, -4.62, 4.57, 5.85]) {
-    box(g, [.58, .77, .65], [3.76, .40, z], M.shell, .026, false);
-    box(g, [.008, .57, .55], [3.462, .43, z], column, .004, false);
-    for (let i = 0; i < 5; i++) box(g, [.012, .009, .25], [3.446, .58 - i * .04, z], hall, 0, false);
+    box(g, [.54, .062, .61], [3.76, .031, z], hall, .004, false);
+    box(g, [.58, .76, .65], [3.76, .44, z], M.shell, .012, false);
+    box(g, [.60, .018, .67], [3.76, .827, z], column, .005, false);
+    box(g, [.012, .66, .57], [3.466, .44, z], column, .003, false);
+    for (let i = 0; i < 7; i++) box(g, [.012, .009, .30], [3.457, .70 - i * .022, z - .02], hall, .002, false);
+    box(g, [.018, .115, .022], [3.452, .44, z + .235], M.black, .004, false);
+    for (const y of [.22, .66]) pin(g, .009, .055, [3.460, y, z - .283], M.rail);
+    for (const dz of [-.14, .14]) pin(g, .020, .54, [4.31, .60, z + dz], M.rail, 'x');
   }
 
   const aoTex = texture((ctx, w, h) => {
@@ -119,8 +126,8 @@ function patternedFloor(g, M, kit) {
     ctx.fillStyle = shade; ctx.fillRect(0, 0, w, h);
   }, 64);
   const contact = new T.MeshBasicMaterial({ map: aoTex, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1 });
-  for (const [x, z, w, l] of [[0, .03, 2.02, 7.2], [G.pickX, G.pickZ, 1.58, 1.7], [1.75, G.rejectZ, 1.8, 1.22], [-1.07, G.rejectZ, 1.98, .90], [0, 4.20, 1.20, 1.35]]) {
-    const p = mesh(g, new T.PlaneGeometry(w, l), contact, [x, -.002, z], false);
+  for (const [x, z, w, l] of [[0, .03, 2.02, 7.2], [G.pickX, G.pickZ, 1.58, 1.7], [1.75, BAYS.bay2.z, 1.8, 2.95], [-1.07, BAYS.bay2.z, 1.98, 2.60], [0, 4.20, 1.20, 1.35]]) {
+    const p = mesh(g, new T.PlaneGeometry(w, l), contact, [x, -.0012, z], false);
     p.rotation.x = -PI / 2; p.renderOrder = 1;
   }
 }
@@ -138,7 +145,7 @@ function buildConveyor(s, d, M, kit) {
   const belt = mesh(d, beltGeometry(), opticalFill(new T.MeshStandardMaterial({ map: kit.belt, bumpMap: kit.belt, bumpScale: .00027,
     roughness: .74, metalness: .055 })), [0, 0, 0], true);
   const flat = G.head * 2;
-  box(s, [.81, .034, flat - .19], [0, .794, 0], M.graphite, .004);
+  box(s, [.842, .034, flat - .19], [0, .794, 0], M.graphite, .004);
   for (const x of [-railX, railX]) {
     extrusion(s, .092, flat + .12, [x, RAIL_Y, 0], M.alu);
     box(s, [.009, .026, flat - .085], [x + Math.sign(x) * .046, RAIL_Y, 0], M.shade);
@@ -148,13 +155,16 @@ function buildConveyor(s, d, M, kit) {
     }
     const guides = x < 0
       ? [[-2.08, -.786], [-.654, -.525], [-.352, .58], [1.32, 1.43], [2.17, 2.28], [2.94, 3.135]]
-      : [[-3.00, -.786], [-.654, .58], [2.94, 3.135]];
+      : [[-3.00, -.786], [-.654, .58], [3.02, 3.135]];
     for (const [a, b] of guides) {
       const xx = Math.sign(x) * .389;
       box(s, [.029, .026, b - a], [xx, .835, (a + b) / 2], M.black, .003);
-      for (let z = a + .11; z < b - .06; z += .50) {
-        box(s, [.090, .017, .039], [Math.sign(x) * .430, .816, z], M.rail, .003);
-        pin(s, .007, .007, [Math.sign(x) * .444, .827, z], M.nickel, 'y', 6);
+      const count = Math.max(1, Math.round((b - a) / .5));
+      for (let i = 0; i < count; i++) {
+        const z = a + (i + .5) * (b - a) / count;
+        box(s, [.066, .014, .036], [Math.sign(x) * .432, .837, z], M.rail, .003);
+        box(s, [.016, .064, .036], [Math.sign(x) * .457, .812, z], M.rail, .003);
+        pin(s, .006, .006, [Math.sign(x) * .435, .846, z], M.nickel, 'y', 6);
       }
     }
     for (const z of [-2.78, -1.04, .71, 2.76]) {
@@ -162,7 +172,8 @@ function buildConveyor(s, d, M, kit) {
       box(s, [.042, .135, .075], [x + Math.sign(x) * .036, .678, z], M.rail, .008);
       for (const y of [.642, .718]) pin(s, .010, .011, [x + Math.sign(x) * .061, y, z], M.nickel, 'x', 6);
     }
-    box(s, [.05, .065, 5.67], [x, .258, 0], M.base, .006);
+    // Tie bars between the legs, not through them
+    for (const [a, b] of [[-2.78, -1.04], [-1.04, .71], [.71, 2.76]]) box(s, [.054, .065, b - a - .066], [x, .258, (a + b) / 2], M.base, .006);
   }
   for (const z of [-2.78, -1.04, .71, 2.76]) {
     extrusion(s, .049, .91, [0, .280, z], M.rail, 'x');
@@ -186,17 +197,18 @@ function buildConveyor(s, d, M, kit) {
   };
   const drums = [-G.head, G.head].map((z) => {
     for (const x of [-.468, .468]) {
-      box(s, [.074, .137, .165], [x, drumY, z], M.graphite, .009);
+      box(s, [.078, .137, .165], [x, drumY, z], M.graphite, .009);
       pin(s, .042, .064, [x, drumY, z], M.alu, 'x');
       pin(s, .017, .075, [x + Math.sign(x) * .022, drumY, z], M.nickel, 'x');
-      for (const dz of [-.057, .057]) pin(s, .009, .009, [x + Math.sign(x) * .041, drumY + .016, z + dz], M.nickel, 'x', 6);
+      pin(s, .017, .024, [Math.sign(x) * .423, drumY, z], M.nickel, 'x');
+      for (const dz of [-.057, .057]) pin(s, .009, .014, [x + Math.sign(x) * .043, drumY + .016, z + dz], M.nickel, 'x', 6);
       if (z < 0) {
         box(s, [.042, .040, .027], [x, drumY, z - .147], M.base, .004);
         pin(s, .007, .101, [x, drumY, z - .121], M.nickel, 'z', 10);
-        pin(s, .014, .014, [x, drumY, z - .181], M.brass, 'z', 6);
+        pin(s, .014, .014, [x, drumY, z - .176], M.brass, 'z', 6);
       }
     }
-    return makeRoller('x', G.drumR - G.beltSkin, .868, [0, drumY, z], M.rubber, M.alu);
+    return makeRoller('x', G.drumR - G.beltSkin, .818, [0, drumY, z], M.rubber, M.alu);
   });
   const idlers = [-2.08, -.76, .64, 2.10].map((z) => {
     const y = drumY - G.drumR - .027;
@@ -208,21 +220,40 @@ function buildConveyor(s, d, M, kit) {
   const motorZ = G.head, motorX = -.742;
   box(s, [.242, .183, .209], [-.644, drumY, motorZ], M.base, .021);
   pin(s, .068, .13, [-.556, drumY, motorZ], M.yellow, 'x');
-  pin(s, .115, .279, [motorX - .165, drumY, motorZ], M.blue, 'x', 28);
-  for (let i = 0; i < 16; i++) {
-    const a = (i / 16) * 2 * PI;
-    const m = box(s, [.228, .027, .013], [motorX - .16, drumY + Math.cos(a) * .114, motorZ + Math.sin(a) * .114], M.blue, .003);
+  // Gear case: side cover, bolts, oil plug
+  pin(s, .064, .012, [-.644, drumY, motorZ + .108], M.rail, 'z');
+  for (let i = 0; i < 6; i++) {
+    const a = i * PI / 3;
+    pin(s, .0055, .008, [-.644 + Math.cos(a) * .052, drumY + Math.sin(a) * .052, motorZ + .117], M.nickel, 'z', 6);
+  }
+  pin(s, .009, .012, [-.700, drumY + .095, motorZ - .05], M.brass, 'y', 6);
+  // Torque arm: keeps the gear case from turning with the drum shaft
+  bar(s, [-.600, .650, 3.025], [-.514, .600, 2.785], .012, .034, M.base, .003);
+  box(s, [.030, .072, .052], [-.514, .600, 2.765], M.base, .003);
+  for (const p of [[-.600, .650, 3.015], [-.520, .600, 2.795]]) pin(s, .008, .030, p, M.nickel, 'x', 6);
+
+  // Motor: end shield, finned body, fan cowl
+  pin(s, .108, .024, [-.776, drumY, motorZ], M.blue, 'x');
+  pin(s, .098, .240, [motorX - .160, drumY, motorZ], M.blue, 'x');
+  for (let i = 0; i < 36; i++) {
+    const a = (i / 36) * 2 * PI;
+    if (Math.cos(a) > .87) continue; // room for the terminal box
+    const m = box(s, [.222, .024, .005], [motorX - .158, drumY + Math.cos(a) * .107, motorZ + Math.sin(a) * .107], M.blue);
     m.rotation.x = a;
   }
-  pin(s, .119, .038, [-1.059, drumY, motorZ], M.blue, 'x');
-  pin(s, .092, .011, [-1.084, drumY, motorZ], M.graphite, 'x');
-  for (let i = 0; i < 9; i++) {
-    const y = -.067 + i * .016;
-    box(s, [.009, .006, 2 * Math.sqrt(.080 ** 2 - y ** 2)], [-1.091, drumY + y, motorZ], M.blue, .001);
+  pin(s, .122, .064, [-1.046, drumY, motorZ], M.blue, 'x');
+  pin(s, .104, .006, [-1.080, drumY, motorZ], M.black, 'x');
+  for (const r of [.030, .053, .076, .099]) {
+    mesh(s, new T.TorusGeometry(r, .0032, 8, 48), M.blue, [-1.084, drumY, motorZ]).rotation.y = PI / 2;
   }
-  box(s, [.100, .061, .080], [-.899, drumY + .142, motorZ], M.graphite, .006);
-  fitting(s, [-.899, drumY + .142, motorZ - .051], 'z', M.alu, M.black, .014, -1);
-  box(s, [.013, .043, 4.9], [-.546, .484, .575], M.base, .005);
+  for (const a of [0, PI / 3, 2 * PI / 3]) box(s, [.005, .198, .006], [-1.084, drumY, motorZ], M.blue).rotation.x = a;
+  pin(s, .013, .010, [-1.085, drumY, motorZ], M.blue, 'x');
+  box(s, [.106, .056, .086], [-.899, drumY + .124, motorZ], M.graphite, .006);
+  box(s, [.114, .011, .094], [-.899, drumY + .156, motorZ], M.base, .004);
+  for (const dx of [-.045, .045]) for (const dz of [-.035, .035]) pin(s, .0045, .006, [-.899 + dx, drumY + .163, motorZ + dz], M.nickel, 'y', 6);
+  fitting(s, [-.899, drumY + .142, motorZ - .042], 'z', M.alu, M.black, .014, -1);
+  // Cable tray bolted to the conveyor legs, inside the optics columns
+  box(s, [.020, .043, 4.9], [-.510, .484, .575], M.base, .005);
   const setBelt = (distance) => {
     kit.belt.offset.y = -(distance * (17 / BELT_PERIMETER)) % 1;
     const a = shaftAngles(distance);
@@ -232,15 +263,32 @@ function buildConveyor(s, d, M, kit) {
   return { setBelt, makeRoller, belt };
 }
 
+// Yellow box, red mushroom button: ISO 13850
+function eStop(g, M, [x, y, z], dir) {
+  box(g, [.058, .078, .078], [x, y, z], M.yellow, .006);
+  pin(g, .011, .016, [x + dir * .035, y, z], M.black, 'x', 16);
+  pin(g, .020, .014, [x + dir * .048, y, z], M.red, 'x', 28);
+}
+
 function cabinetAndHmi(g, M) {
   const cx = 1.20, cz = -.82;
   box(g, [.47, .91, .53], [cx, .64, cz], M.cabinet, .017);
-  box(g, [.48, .105, .54], [cx, .10, cz], M.base, .009);
-  for (const z of [cz - .19, cz + .19]) box(g, [.065, .11, .061], [cx, .175, z], M.graphite, .003);
+  box(g, [.48, .105, .54], [cx, .0525, cz], M.base, .009);
+  for (const z of [cz - .19, cz + .19]) box(g, [.065, .11, .061], [cx, .148, z], M.graphite, .003);
   box(g, [.028, .82, .462], [cx - .234, .65, cz], M.base, .014);
-  box(g, [.012, .070, .024], [cx - .256, .655, cz + .162], M.black, .003);
-  for (let i = 0; i < 6; i++) box(g, [.148, .010, .009], [cx + .010, .43 + i * .024, cz + .274], M.shade, .001);
-  tag(g, [.292, .099], [cx - .250, .871, cz], 'TRUSTVISION • 04', 'VISION & AUTOMATE', { angleY: -PI / 2 });
+  box(g, [.012, .070, .024], [cx - .252, .655, cz + .162], M.black, .003);
+  for (let i = 0; i < 6; i++) box(g, [.148, .010, .009], [cx + .010, .43 + i * .024, cz + .268], M.shade, .001);
+  tag(g, [.292, .099], [cx - .250, .871, cz], 'TRUSTVISION', 'VISION & AUTOMATE', { angleY: -PI / 2 });
+  // Roof with lifting eyes, and the bolted service panel with its fan filter
+  box(g, [.51, .016, .57], [cx, 1.101, cz], M.base, .005);
+  for (const dx of [-.17, .17]) {
+    pin(g, .008, .016, [cx + dx, 1.115, cz], M.nickel);
+    mesh(g, new T.TorusGeometry(.017, .005, 10, 28), M.nickel, [cx + dx, 1.138, cz]);
+  }
+  box(g, [.010, .78, .45], [cx + .237, .64, cz], M.shell, .003);
+  for (const y of [.29, .64, .99]) for (const dz of [-.20, .20]) pin(g, .006, .007, [cx + .244, y, cz + dz], M.nickel, 'x', 6);
+  box(g, [.014, .17, .17], [cx + .246, .83, cz], M.graphite, .004);
+  for (let i = 0; i < 7; i++) box(g, [.008, .008, .138], [cx + .255, .77 + i * .020, cz], M.shade, .001);
   for (const x of [1.05, 1.13, 1.21, 1.30]) fitting(g, [x, .186, cz - .11], 'y', M.alu, M.black, .012);
 
   // Operator HMI Terminal: square base plate aligned with factory floor grid & floor raceway
@@ -251,6 +299,8 @@ function cabinetAndHmi(g, M) {
   // Heavy-duty cast raceway entry flange on east edge (Z = 0, between corner bolts at Z = ±0.15)
   box(hmi, [.042, .028, .072], [.20, .014, 0], M.base, .003);
   pin(hmi, .012, .024, [.20, .024, 0], M.nickel, 'x', 12);
+
+  eStop(hmi, M, [-.083, .800, 0], -1);
 
   // Upright structural pedestal extrusion (terminates safely at Y = 0.88m, well below angled console head)
   extrusion(hmi, .108, .854, [0, .453, 0], M.base, 'y');
@@ -285,19 +335,22 @@ function optics(s, d, overlay, M) {
   const top = 1.755, y = G.lensY;
   for (const x of [-gantryX, gantryX]) {
     for (const z of [-.415, .415]) {
-      extrusion(s, .078, 1.711, [x, .912, z], M.yellow, 'y');
-      box(s, [.161, .035, .167], [x, .043, z], M.base, .006);
-      for (const a of [-.052, .052]) for (const b of [-.056, .056]) pin(s, .0097, .008, [x + a, .064, z + b], M.nickel, 'y', 6);
+      extrusion(s, .078, 1.737, [x, .899, z], M.yellow, 'y');
+      box(s, [.161, .035, .167], [x, .017, z], M.base, .006);
+      for (const a of [-.052, .052]) for (const b of [-.056, .056]) pin(s, .0097, .008, [x + a, .038, z + b], M.nickel, 'y', 6);
       box(s, [.015, .139, .124], [x + Math.sign(x) * .045, 1.697, z], M.amber, .006);
       for (const z2 of [z - .034, z + .034]) for (const y2 of [1.654, 1.742]) pin(s, .009, .012, [x + Math.sign(x) * .054, y2, z2], M.nickel, 'x', 6);
     }
     extrusion(s, .076, .89, [x, top, 0], M.yellow);
   }
   for (const z of [-.415, .415]) extrusion(s, .080, 1.19, [0, top, z], M.yellow, 'x');
-  extrusion(s, .060, 1.11, [0, 1.697, .103], M.alu, 'x');
-  for (const x of [-.40, .40]) bar(s, [x, 1.716, -.405], [x, 1.716, .405], .041, .043, M.rail);
-  box(s, [.280, .035, .144], [0, 1.693, .102], M.graphite, .006);
-  for (const x of [-.112, .112]) pin(s, .012, .013, [x, 1.715, .135], M.nickel, 'y', 6);
+  // Camera beam under the side rails, the two tray rails on top of it, the camera plate on its face
+  extrusion(s, .060, 1.17, [0, 1.6855, .103], M.alu, 'x');
+  for (const x of [-.40, .40]) bar(s, [x, 1.737, -.374], [x, 1.737, .374], .041, .041, M.rail);
+  box(s, [.280, .078, .014], [0, 1.681, .065], M.graphite, .003);
+  for (const x of [-.112, .112]) for (const dy of [-.022, .022]) pin(s, .008, .010, [x, 1.681 + dy, .056], M.nickel, 'z', 6);
+
+  eStop(s, M, [-gantryX - .067, 1.02, .415], -1);
 
   const cam = new T.Group(); cam.position.set(0, y, 0); s.add(cam);
   box(cam, [.103, .105, .075], [0, .099, 0], M.graphite, .007);
@@ -309,33 +362,32 @@ function optics(s, d, overlay, M) {
   pin(cam, .038, .013, [0, .009, 0], M.base, 'y', 36);
   for (let i = 0; i < 32; i++) {
     const a = i * PI / 16;
-    const rib = box(cam, [.003, .013, .0028], [Math.cos(a) * .038, .009, Math.sin(a) * .038], M.graphite);
+    const rib = box(cam, [.003, .011, .0028], [Math.cos(a) * .038, .009, Math.sin(a) * .038], M.graphite);
     rib.rotation.y = -a;
   }
   pin(cam, .034, .011, [0, -.013, 0], M.nickel, 'y', 28);
   pin(cam, .029, .006, [0, -.020, 0], M.shade, 'y', 28);
   const glass = new T.MeshPhysicalMaterial({ color: 0x172d2b, roughness: .16, metalness: .38, clearcoat: 1, clearcoatRoughness: .14 });
   pin(cam, .0248, .004, [0, -.0246, 0], glass, 'y', 32);
-  const mount = box(cam, [.098, .037, .032], [0, .164, .030], M.rail, .004);
-  mount.rotation.y = 0;
-  tag(cam, [.094, .039], [0, .104, .039], 'TV-4K', 'CAPTEUR LINÉAIRE', { width: 160, accent: '#a1d9bd' });
+  box(cam, [.098, .037, .042], [0, .164, .039], M.rail, .004);
+  tag(cam, [.094, .039], [0, .104, .039], 'TV-CAM', 'CAPTEUR LINÉAIRE', { width: 160, accent: '#a1d9bd' });
   for (const cx of [-.024, .023]) {
     fitting(s, [cx, y + .153, -.020], 'y', M.alu, M.black, .009);
     pin(s, .0075, .022, [cx, y + .166, -.020], M.rubber, 'y', 12);
   }
-  const trigger = pin(d, .0043, .002, [-.037, y + .126, .041], ink(0x96e4b6), 'z', 10);
+  const trigger = pin(d, .0043, .002, [-.037, y + .134, .0382], ink(0x96e4b6), 'z', 10);
   trigger.castShadow = false;
 
   // Rigid mechanical standoff brackets connecting cable tray to gantry profile at X = 0.40m
   for (const bz of [-.070, -.360]) {
-    box(s, [.042, .095, .036], [.400, 1.774, bz], M.base, .003);
+    box(s, [.042, .064, .036], [.400, 1.7895, bz], M.base, .003);
     box(s, [.094, .012, .044], [.416, 1.821, bz], M.rail, .002);
     pin(s, .007, .014, [.400, 1.774, bz], M.nickel, 'y', 6);
   }
 
   // Solid cantilever umbilical support arm anchored directly to the transverse aluminum gantry beam at Z = +0.103m
   // 1. Clamping base plate bolted into the profile T-slots at X = 0.220m, Z = 0.103m
-  box(s, [.056, .032, .070], [.220, 1.743, .103], M.base, .004);
+  box(s, [.056, .044, .070], [.220, 1.737, .103], M.base, .004);
   for (const bz of [.078, .128]) pin(s, .0065, .014, [.220, 1.759, bz], M.nickel, 'y', 6);
 
   // 2. Continuous horizontal cantilever arm (flush bottom plane Y = 1.731m, top Y = 1.759m)
@@ -360,15 +412,16 @@ function optics(s, d, overlay, M) {
   box(s, [.036, .010, .090], [.220, 1.893, -.090], M.graphite, .002);
   // Clamping hardware on outer flanges flanking the dual cables at Z = -0.052m and Z = -0.128m
   for (const cz of [-.052, -.128]) {
-    pin(s, .0045, .014, [.220, 1.900, cz], M.nickel, 'y', 6);
+    pin(s, .0045, .046, [.220, 1.884, cz], M.nickel, 'y', 6);
     pin(s, .0065, .002, [.220, 1.898, cz], M.nickel, 'y', 12);
   }
 
   box(s, [.10, .021, .50], [.416, 1.832, -.210], M.base, .004);
-  for (const x of [.373, .456]) box(s, [.012, .032, .50], [x, 1.846, -.210], M.graphite, .003);
+  for (const x of [.373, .456]) box(s, [.012, .032, .496], [x, 1.846, -.210], M.graphite, .003);
   // Rounded radius drop-out roller at exit mouth of cable tray (Z = -0.460m)
   pin(s, .006, .095, [.416, 1.834, -.460], M.graphite, 'x', 14);
-  tag(s, [.626, .111], [-.615, 1.743, 0], 'POSTE OPTIQUE', 'LIGNE 04 / BALAYAGE', { angleY: -PI / 2 });
+  box(s, [.009, .119, .634], [-.6085, 1.743, 0], M.graphite, .002);
+  tag(s, [.626, .111], [-.6145, 1.743, 0], 'POSTE OPTIQUE', 'BALAYAGE LINÉAIRE', { angleY: -PI / 2 });
 
   const lightY = G.beltY + G.plateH + G.lightZ * Math.tan(G.lightAngle);
   for (const sign of [-1, 1]) {
@@ -382,10 +435,10 @@ function optics(s, d, overlay, M) {
     for (const dy of [-.013, .013]) box(group, [.842, .008, .010], [0, dy, -.001], M.alu, .001);
     for (const x of [-.431, .431]) {
       pin(group, .0088, .016, [x, 0, -.027], M.nickel, 'x', 6);
-      box(s, [.083, .024, .071], [Math.sign(x) * .479, lightY, z], M.base, .003);
+      box(s, [.127, .024, .071], [Math.sign(x) * .5005, lightY, z], M.base, .003);
     }
   }
-  extrusion(s, .044, .77, [gantryX, 1.018, 0], M.rail);
+  for (const x of [-gantryX, gantryX]) extrusion(s, .044, .77, [x, 1.012, 0], M.rail);
   box(s, [.020, .140, .790], [gantryX + .044, 1.101, 0], M.graphite, .006);
 
   const scanMat = ink(0xb3f5d4);
@@ -416,7 +469,7 @@ function optics(s, d, overlay, M) {
   const rx = mesh(d, new T.SphereGeometry(.0047, 10, 6), ink(0x8beab3), [G.sensorX, sy + .056, G.eyeZ], false);
   const beam = mesh(d, new T.CylinderGeometry(.00085, .00085, 1, 8).rotateZ(-PI / 2), ink(0xe67a61), [0, sy, G.eyeZ], false);
   const encoder = new T.Group(); d.add(encoder);
-  encoder.position.set(-.394, G.beltY + G.encoderR, -.44);
+  encoder.position.set(-.380, G.beltY + G.encoderR, -.44);
   const wheel = new T.Group(); encoder.add(wheel);
   pin(wheel, G.encoderR, .023, [0, 0, 0], M.rubber, 'x', 28);
   for (const x of [-.012, .012]) {
@@ -430,10 +483,10 @@ function optics(s, d, overlay, M) {
   const anchor = [-.493, .907, -.542];
   bar(s, anchor, [-.432, .861, -.44], .026, .024, M.alu, .004);
   pin(s, .026, .034, [-.471, .861, -.44], M.graphite, 'x', 18);
-  pin(s, .009, .083, [-.448, .860, -.44], M.nickel, 'x');
-  box(s, [.038, .096, .086], [-.519, .855, -.542], M.rail, .004);
+  pin(s, .009, .097, [-.441, .860, -.44], M.nickel, 'x');
+  box(s, [.038, .126, .086], [-.519, .840, -.542], M.rail, .004);
   pin(s, .014, .032, anchor, M.nickel, 'x', 14);
-  fitting(s, [-.485, .841, -.44], 'y', M.brass, M.black);
+  fitting(s, [-.485, .834, -.44], 'y', M.brass, M.black, .009, -1);
 
   const tower = [.55, top, .415];
   pin(s, .015, .166, [tower[0], tower[1] + .11, tower[2]], M.rail);
@@ -486,32 +539,43 @@ function buildLoader(s, d, M, wires) {
     box(s, [.144, .156, .147], [column, 1.815, z], M.amber, .009);
   }
   box(s, [2.91, .155, .177], [-.79, 1.902, z], M.yellow, .011);
-  // Precision linear guide rail bed along carriage operating zone (X = -1.75m to +0.06m)
-  box(s, [1.81, .040, .014], [-.845, 1.891, z + .094], M.shade, .003);
-  for (const y of [1.856, 1.929]) box(s, [1.81, .010, .016], [-.845, y, z + .090], M.alu, .002);
+  // Precision linear guide rail bed along carriage operating zone (X = -1.615m to +0.155m)
+  box(s, [1.77, .040, .014], [-.73, 1.891, z + .094], M.shade, .003);
+  for (const y of [1.856, 1.929]) box(s, [1.77, .010, .016], [-.73, y, z + .090], M.alu, .002);
 
   // Heavy mechanical end-stop buffer blocks at stroke limits
-  for (const endX of [-1.75, .06]) {
-    box(s, [.024, .056, .022], [endX, 1.891, z + .096], M.graphite, .003);
-    pin(s, .009, .014, [endX + (endX > 0 ? -.010 : .010), 1.891, z + .096], M.rubber, 'x');
+  for (const endX of [-1.627, .167]) {
+    box(s, [.024, .056, .038], [endX, 1.891, z + .107], M.graphite, .003);
+    pin(s, .009, .014, [endX + (endX > 0 ? -.010 : .010), 1.891, z + .114], M.rubber, 'x');
   }
 
-  // Station identification plaque mounted on clean front face of crossbeam at X = +0.34m
+  // Station identification plaque mounted on clean front face of crossbeam at X = +0.42m
   // Completely outside carriage travel path AND guide rail zone (zero obstruction, zero rail overlap)
-  box(s, [.520, .108, .010], [.34, 1.902, z + .090], M.base, .003);
-  tag(s, [.500, .095], [.34, 1.902, z + .097], 'PORTIQUE À VIDE', '01 / ALIMENTATION', { width: 350, accent: '#e9a343' });
+  box(s, [.440, .108, .010], [.42, 1.902, z + .090], M.base, .003);
+  tag(s, [.420, .095], [.42, 1.902, z + .097], 'PORTIQUE À VIDE', '01 / ALIMENTATION', { width: 350, accent: '#e9a343' });
   
   // Horizontal energy chain guide tray along bridge beam
   box(s, [2.22, .017, .113], [-.68, X_CHAIN.base - .025, z - .165], M.graphite, .003);
   for (const side of [-1, 1]) box(s, [2.22, .029, .010], [-.68, X_CHAIN.base - .006, z - .165 + side * .055], M.rail, .002);
+  for (const bx of [-1.70, -1.1, -.5, .1, .38]) box(s, [.040, .030, .028], [bx, 1.835, z - .099], M.base, .003);
   box(s, [.103, .051, .085], [X_CHAIN.fixed, X_CHAIN.base - .012, z - .165], M.base, .004);
-  pin(s, .059, .16, [.735, 1.90, z], M.blue, 'x', 20);
-  pin(s, .061, .024, [.829, 1.90, z], M.graphite, 'x');
-  box(s, [.085, .067, .076], [.749, 2.002, z - .009], M.blue, .005);
-  fitting(s, [.739, 2.018, z - .051], 'z', M.alu, M.black);
-  // Gantry servo power & encoder feed into structural column conduit
-  wire(wires.power, [[.739, 2.018, z - .051], [.614, 2.018, z - .051], [.614, 1.880, z - .051]], .0055, M.line, .022);
-  box(s, [.042, .042, .036], [.614, 1.870, z - .051], M.base, .003);
+  box(s, [.012, .135, .157], [.667, 1.902, z], M.graphite, .003);
+  // Carriage drive: toothed belt behind the beam, tail pulley on the left, servo gearmotor on the right
+  const beltZ = z - .1045, axleY = 1.908, tailX = -2.06, driveX = .52;
+  for (const dy of [-.036, .036]) box(s, [driveX - tailX, .003, .018], [(tailX + driveX) / 2, axleY + dy, beltZ], M.rubber);
+  for (const px of [tailX, driveX]) {
+    pin(s, .0375, .018, [px, axleY, beltZ], M.rubber, 'z');
+    pin(s, .010, .040, [px, axleY, beltZ], M.nickel, 'z');
+    box(s, [.100, .124, .008], [px, axleY, beltZ - .0165], M.graphite, .002);
+    for (const dy of [-.056, .056]) box(s, [.100, .012, .036], [px, axleY + dy, beltZ], M.graphite, .002);
+    for (const dx of [-.036, .036]) for (const dy of [-.050, .050]) pin(s, .005, .006, [px + dx, axleY + dy, beltZ - .022], M.nickel, 'z', 6);
+  }
+  pin(s, .040, .066, [driveX, axleY, beltZ - .053], M.alu, 'z');
+  box(s, [.080, .080, .130], [driveX, axleY, beltZ - .150], M.graphite, .006);
+  box(s, [.072, .072, .030], [driveX, axleY, beltZ - .229], M.black, .005);
+  fitting(s, [driveX, axleY + .043, beltZ - .190], 'y', M.alu, M.black);
+  wire(wires.power, [[driveX, axleY + .054, beltZ - .190], [driveX, 2.004, beltZ - .190], [.614, 2.004, beltZ - .190], [.614, 2.004, z - .066]], .0055, M.line, .022);
+  box(s, [.042, .042, .036], [.614, 1.998, z - .051], M.base, .003);
 
   // --- INFEED HYDRAULIC SCISSOR LIFT PLATFORM ---
   // Heavy floor base plate (sitting flat on floor Y = 0 to 0.040m)
@@ -520,86 +584,85 @@ function buildLoader(s, d, M, wires) {
   // Four anchor studs securing base plate to floor
   for (const qx of [-.49, .49]) for (const qz of [-.43, .43]) pin(platform, .009, .018, [qx, .036, qz], M.nickel, 'y', 6);
 
-  // Scissor linkage with heavy steel pivot clevises and roller channels
+  // Scissor linkage. Outer arms A hang on the fixed base pin, inner arms B on the fixed deck pin.
+  // The other ends run on rollers, and both cross at one hinge at mid-length.
+  const jack = new T.Group(); d.add(jack); jack.position.set(x, 0, z);
+  const deck = new T.Group(), armA = new T.Group(), armB = new T.Group(), barrel = new T.Group(), rod = new T.Group();
+  jack.add(deck, armA, armB, barrel, rod);
+  const { arm, pivotX, baseY, deckDrop, ramX, ramY } = LIFT, OUT = .310, IN = .262;
+  armA.position.set(pivotX, baseY, 0); armB.position.x = pivotX; barrel.position.set(ramX, ramY, 0);
+  for (const [link, zArm, zRoll] of [[armA, OUT, .340], [armB, IN, .232]]) {
+    for (const sign of [-1, 1]) {
+      box(link, [arm, .040, .034], [arm / 2, 0, sign * zArm], M.amber, .005);
+      for (const u of [0, arm]) pin(link, .023, .035, [u, 0, sign * zArm], M.amber, 'z');
+      pin(link, .010, .072, [arm, 0, sign * (zArm + zRoll) / 2], M.nickel, 'z');
+      pin(link, .020, .022, [arm, 0, sign * zRoll], M.graphite, 'z');
+    }
+    pin(link, .018, 2 * zArm, [0, 0, 0], M.amber, 'z');
+  }
+  for (const sign of [-1, 1]) pin(armA, .027, .016, [arm / 2, 0, sign * .335], M.nickel, 'z');
+  pin(armA, .022, .66, [arm / 2, 0, 0], M.nickel, 'z');
+
   for (const sign of [-1, 1]) {
-    const zz = sign * .31;
-    // Lower Fixed Pivot Bracket (at X = -0.34m, Y = 0.040m to 0.080m)
-    box(platform, [.064, .040, .056], [-.34, .060, zz], M.base, .003);
-    pin(platform, .015, .068, [-.34, .065, zz], M.nickel, 'z', 16);
-
-    // Lower Sliding Roller Track (at X = +0.22m to +0.42m)
-    box(platform, [.24, .016, .056], [.32, .048, zz], M.base, .002);
-    pin(platform, .020, .052, [.34, .065, zz], M.graphite, 'z', 16);
-
-    // Upper Sliding Guide Channel (under lift table at X = -0.28m, Y = 0.427m)
-    box(platform, [.22, .016, .056], [-.28, .427, zz], M.base, .002);
-    pin(platform, .020, .052, [-.28, .410, zz], M.graphite, 'z', 16);
-
-    // Upper Fixed Pivot Clevis (under lift table at X = +0.28m, Y = 0.427m)
-    box(platform, [.064, .036, .056], [.28, .417, zz], M.base, .003);
-    pin(platform, .015, .068, [.28, .410, zz], M.nickel, 'z', 16);
-
-    // Cross Scissor Arms (solid amber structural steel, zero clipping with base plate!)
-    pin(platform, .023, .046, [-.34, .065, zz], M.amber, 'z', 16);
-    pin(platform, .023, .046, [.34, .065, zz], M.amber, 'z', 16);
-    pin(platform, .023, .046, [-.28, .410, zz], M.amber, 'z', 16);
-    pin(platform, .023, .046, [.28, .410, zz], M.amber, 'z', 16);
-    bar(platform, [-.318, .077, zz], [.258, .398, zz], .044, .042, M.amber, .004);
-    bar(platform, [.318, .077, zz], [-.258, .398, zz], .044, .042, M.amber, .004);
-    // Heavy center hinge pin
-    pin(platform, .026, .072, [0, .238, zz], M.nickel, 'z', 16);
+    for (const dz of [-.025, .025]) {
+      box(platform, [.066, .052, .010], [pivotX, .064, sign * OUT + dz], M.base, .002);
+      box(deck, [.066, .052, .010], [pivotX, -deckDrop + .001, sign * IN + dz], M.base, .002);
+    }
+    pin(platform, .012, .070, [pivotX, baseY, sign * OUT], M.nickel, 'z');
+    pin(deck, .012, .070, [pivotX, -deckDrop, sign * IN], M.nickel, 'z');
+    // Roller tracks on the base (arms B) and under the deck (arms A)
+    box(platform, [.24, .0065, .026], [.220, .0420, sign * .232], M.rail, .001);
+    box(deck, [.24, .0065, .026], [.220, -.0470, sign * .340], M.rail, .001);
   }
 
-  // Heavy structural cross torque-tubes linking dual scissor arm sets
-  pin(platform, .022, .62, [-.34, .065, 0], M.amber, 'z', 16);
-  pin(platform, .026, .62, [0, .238, 0], M.amber, 'z', 16);
-  pin(platform, .022, .62, [.28, .410, 0], M.amber, 'z', 16);
-  pin(platform, .020, .62, [.34, .065, 0], M.graphite, 'z', 16);
+  // Hydraulic ram: from its own clevis on the base to the hinge tube of the arms
+  for (const dz of [-.032, .032]) box(platform, [.072, .080, .012], [ramX, .078, dz], M.graphite, .003);
+  pin(platform, .014, .092, [ramX, ramY, 0], M.nickel, 'z');
+  box(barrel, [.040, .070, .046], [0, .018, 0], M.base, .004);
+  pin(barrel, .034, .275, [0, .1875, 0], M.base);
+  pin(barrel, .038, .024, [0, .323, 0], M.graphite);
+  fitting(barrel, [.036, .080, 0], 'x', M.brass, M.black, .010);
+  wire(barrel, [[.046, .080, 0], [.074, .080, 0], [.074, .060, .100], [-.044, -.018, .100]], .0055, M.hose, .030);
+  box(platform, [.070, .022, .046], [ramX + .005, .050, .100], M.graphite, .003);
+  pin(rod, .017, LIFT.rod, [0, -LIFT.rod / 2, 0], M.nickel);
+  pin(rod, .036, .046, [0, 0, 0], M.graphite, 'z');
 
-  // Dual heavy clevis lugs welded to the center scissor torque-tube at [0, .238, 0]
-  for (const dz of [-.028, .028]) box(platform, [.042, .042, .014], [0, .238, dz], M.graphite, .002);
-  pin(platform, .014, .076, [0, .238, 0], M.nickel, 'z', 16);
+  // Hydraulic power unit: tank, motor-pump, valve block, hose to the ram and power from the column
+  const hx = x + .455, hz = z - .78;
+  for (const dx of [-.13, .13]) for (const dz of [-.085, .085]) box(s, [.040, .034, .040], [hx + dx, .017, hz + dz], M.black, .003);
+  box(s, [.34, .190, .24], [hx, .128, hz], M.blue, .010);
+  box(s, [.36, .012, .26], [hx, .229, hz], M.base, .003);
+  pin(s, .080, .018, [hx - .060, .243, hz], M.graphite);
+  pin(s, .068, .170, [hx - .060, .335, hz], M.blue);
+  pin(s, .072, .034, [hx - .060, .435, hz], M.graphite);
+  box(s, [.075, .070, .085], [hx + .095, .269, hz + .040], M.rail, .004);
+  pin(s, .021, .060, [hx + .095, .334, hz + .040], M.black);
+  pin(s, .022, .028, [hx + .100, .248, hz - .075], M.black);
+  box(s, [.024, .095, .006], [hx + .110, .128, hz + .122], M.glowAmber, .002);
+  fitting(s, [hx + .095, .262, hz + .085], 'z', M.brass, M.black, .010);
+  wire(s, [[hx + .095, .262, hz + .098], [hx + .095, .262, hz + .160], [hx + .010, .120, hz + .200], [hx, .0465, hz + .330], [hx, .0465, z + .100], [x + .392, .0500, z + .100]], .0058, M.hose, .045);
+  fitting(s, [hx - .172, .120, hz], 'x', M.alu, M.black, .009, -1);
+  wire(wires.power, [[hx - .184, .120, hz], [hx - .235, .120, hz], [hx - .235, .012, hz], [hx - .300, .012, hz]], .0055, M.line, .030);
+  box(s, [.945, .018, .050], [hx - .7075, .009, hz], M.rail, .003);
+  box(s, [.062, .018, .646], [-2.172, .009, hz + .348], M.rail, .003);
+  wire(wires.power, [[-2.192, .012, z - .150], [-2.192, .105, z - .150], [-2.192, .105, z - .118]], .0055, M.line, .018);
 
-  // Hydraulic Ram Actuator (anchored between stationary base clevis and center scissor torque-tube)
-  const ram = new T.Group(); platform.add(ram);
-  const a = new T.Vector3(-.32, .065, 0), b = new T.Vector3(0, .238, 0);
-  const dir = b.clone().sub(a).normalize();
-  const orientation = new T.Quaternion().setFromUnitVectors(new T.Vector3(0, 1, 0), dir);
-
-  // Welded dual-lug base clevis bracket and pivot pin on platform base plate
-  box(platform, [.060, .052, .082], [-.32, .055, 0], M.graphite, .003);
-  pin(platform, .014, .090, [-.32, .065, 0], M.nickel, 'z', 16);
-
-  // Cylinder rear trunnion clevis eye on base pin
-  box(ram, [.036, .036, .046], a.toArray(), M.base, .003);
-
-  // Hydraulic cylinder barrel
-  const barrelPos = a.clone().addScaledVector(dir, .118);
-  pin(ram, .036, .200, barrelPos.toArray(), M.base, 'y', 24).quaternion.copy(orientation);
-
-  // Cylinder gland collar / front seal cap
-  const glandPos = a.clone().addScaledVector(dir, .218);
-  pin(ram, .040, .020, glandPos.toArray(), M.graphite, 'y', 24).quaternion.copy(orientation);
-
-  // Hard chrome hydraulic piston rod
-  const rodPos = a.clone().addScaledVector(dir, .282);
-  pin(ram, .017, .110, rodPos.toArray(), M.nickel, 'y', 20).quaternion.copy(orientation);
-
-  // Rod eye clevis engaging center scissor cross torque-tube pin
-  box(ram, [.034, .034, .046], b.toArray(), M.graphite, .003);
-
-  // Push-in port fitting and high-pressure hydraulic supply line
-  const portPos = a.clone().addScaledVector(dir, .050);
-  fitting(ram, [portPos.x, portPos.y + .036, portPos.z], 'y', M.brass, M.black, .009);
-  wire(platform, [[portPos.x, portPos.y + .036, 0], [-.32, .08, .09], [-.32, .040, .09]], .0055, M.hose, .025);
-
-  // Upper Lift Table Platform Top
-  box(platform, [.98, .045, .93], [0, G.supplyY - .0225, 0], M.rail, .008);
-  box(platform, [.890, .027, .015], [0, .451, .471], M.yellow, .002);
+  // Deck, its toe guard, and the four corner posts that keep the stack square
+  box(deck, [.98, .045, .93], [0, -.0225, 0], M.rail, .008);
+  for (const sign of [-1, 1]) box(deck, [.890, .027, .015], [0, -.029, sign * .471], M.yellow, .002);
   for (const zz of [-.389, .389]) for (const xx of [-.347, .347]) {
-    box(platform, [.068, .192, .053], [xx, .548, zz], M.graphite, .004);
-    box(platform, [.051, .016, .056], [xx, .651, zz], M.yellow, .002);
+    box(deck, [.068, .192, .053], [xx, .068, zz], M.graphite, .004);
+    box(deck, [.051, .016, .056], [xx, .171, zz], M.yellow, .002);
   }
+  [deck, armA, armB, barrel, rod].forEach(batch);
+  const setLift = (deckY) => {
+    const p = scissorPose(deckY);
+    deck.position.y = deckY;
+    armA.rotation.z = p.angle;
+    armB.position.y = deckY - deckDrop; armB.rotation.z = -p.angle;
+    barrel.rotation.z = rod.rotation.z = p.ramAngle;
+    rod.position.set(p.hinge.x, p.hinge.y, 0);
+  };
 
   // --- 3-STAGE PRECISION TELESCOPIC SHEET PICKER GANTRY ---
   const xAxis = new T.Group(), carriage = new T.Group(), head = new T.Group(), lift = new T.Group();
@@ -610,60 +673,82 @@ function buildLoader(s, d, M, wires) {
   const staticCarriage = new T.Group(), staticHead = new T.Group(), staticLift = new T.Group();
   carriage.add(staticCarriage); head.add(staticHead); lift.add(staticLift);
 
-  // Carriage Base Body
-  box(staticCarriage, [.267, .142, .226], [0, 1.842, 0], M.base, .008);
+  // The carriage is a C-shaped saddle: it wraps the beam from the front, over the top
+  // and underneath, so it can travel without cutting through the beam.
+  box(staticCarriage, [.267, .226, .018], [0, 1.888, .114], M.base, .005);
+  box(staticCarriage, [.267, .018, .263], [0, 1.992, -.0085], M.base, .004);
+  box(staticCarriage, [.267, .030, .223], [0, 1.790, .0115], M.base, .004);
+  for (const xx of [-.085, .085]) for (const yy of [1.856, 1.929]) box(staticCarriage, [.070, .026, .012], [xx, yy, .102], M.graphite, .002);
   box(staticCarriage, [.176, .046, .087], [0, 1.984, -.151], M.rail, .004);
   // Rigid Tow Bracket mechanically coupling moving end of X_CHAIN to Carriage
   box(staticCarriage, [.088, .056, .052], [0, X_CHAIN.base + 2 * X_CHAIN.radius, -.165], M.base, .004);
   box(staticCarriage, [.048, .110, .040], [0, 1.945, -.165], M.rail, .003);
   pin(staticCarriage, .014, .045, [0, X_CHAIN.base + 2 * X_CHAIN.radius, -.165], M.alu, 'z', 12);
   fitting(staticCarriage, [.044, X_CHAIN.base + 2 * X_CHAIN.radius, -.165], 'x', M.brass, M.black, .010, 1);
-  box(staticCarriage, [.160, .175, .306], [0, 1.691, -.205], M.graphite, .007);
+  // Clamp that ties the carriage to the upper run of the drive belt
+  box(staticCarriage, [.070, .055, .022], [0, 1.9615, -.1045], M.alu, .003);
+  // Two cheeks carry the mast behind the cable tray and leave a slot for the telescopic stages.
+  for (const xx of [-.088, .088]) {
+    box(staticCarriage, [.024, .190, .060], [xx, 1.695, -.080], M.graphite, .003);
+    box(staticCarriage, [.024, .150, .408], [xx, 1.680, -.256], M.graphite, .003);
+  }
 
   // Carriage Vertical Mast (Stage 1 Guide)
-  box(staticCarriage, [.158, .700, .087], [0, 1.380, -.365], M.rail, .005);
+  box(staticCarriage, [.158, .700, .087], [0, 1.380, MAST_Z], M.rail, .005);
   // Dual Precision Ground Linear Guide Rails on Carriage Mast
   for (const xx of [-.052, .052]) {
-    bar(staticCarriage, [xx, 1.02, -.318], [xx, 1.72, -.318], .016, .014, M.nickel);
+    bar(staticCarriage, [xx, STAGE.mastRail[0], -.376], [xx, STAGE.mastRail[1], -.376], .016, .012, M.nickel);
   }
-  for (const xx of [-.085, .085]) for (const yy of [1.80, 1.881]) pin(staticCarriage, .0095, .006, [xx, yy, .118], M.nickel, 'z', 6);
+  // Vertical drive: servo gearmotor behind the mast, toothed belt between the two rails
+  pin(staticCarriage, .036, .050, [0, 1.655, -.493], M.alu, 'z');
+  box(staticCarriage, [.072, .072, .125], [0, 1.655, -.580], M.graphite, .005);
+  fitting(staticCarriage, [0, 1.694, -.610], 'y', M.alu, M.black);
+  wire(staticCarriage, [[0, 1.705, -.610], [0, 1.800, -.610], [.105, 1.900, -.560], [.105, 1.900, -.438]], .0045, M.line, .030);
+  box(staticCarriage, [.024, .640, .003], [0, 1.380, -.3735], M.rubber);
+  for (const yy of [1.055, 1.705]) box(staticCarriage, [.040, .034, .012], [0, yy, -.3765], M.black, .002);
+  for (const xx of [-.085, .085]) for (const yy of [1.81, 1.967]) pin(staticCarriage, .0095, .006, [xx, yy, .125], M.nickel, 'z', 6);
 
   // Fixed Top Anchor Bracket for Vertical Drag Chain Y_CHAIN on Carriage Mast
   // Mounted high at Y = G.carryY + 0.550m (Y = 1.745m) so the loop NEVER drops below Y = 1.087m (26.7cm above conveyor belt!)
-  box(staticCarriage, [.054, .044, .052], [.125, G.carryY + .550, -.369], M.base, .004);
-  pin(staticCarriage, .012, .042, [.125, G.carryY + .550, -.369], M.nickel, 'y', 12);
-  fitting(staticCarriage, [.125, G.carryY + .574, -.369], 'y', M.brass, M.black, .009);
+  box(staticCarriage, [.054, .044, .052], [.125, G.carryY + .550, MAST_Z], M.base, .004);
+  pin(staticCarriage, .012, .042, [.125, G.carryY + .550, MAST_Z], M.nickel, 'y', 12);
+  fitting(staticCarriage, [.125, G.carryY + .574, MAST_Z], 'y', M.brass, M.black, .009);
   // Vertical Guide Sheet Metal Channel backing Y_CHAIN to prevent chain sway
-  box(staticCarriage, [.012, .68, .054], [.098, 1.50, -.369], M.base, .002);
+  box(staticCarriage, [.012, .76, .054], [.098, 1.54, MAST_Z], M.base, .002);
 
   // Cable conduit from X_CHAIN tow bracket down to Y_CHAIN fixed top bracket
   // Routes cleanly around the carriage frame: completely clear of cable tray lips and solid metal blocks!
   wire(staticCarriage, [
     [.044, X_CHAIN.base + 2 * X_CHAIN.radius, -.165],
     [.125, X_CHAIN.base + 2 * X_CHAIN.radius, -.165],
-    [.125, X_CHAIN.base + 2 * X_CHAIN.radius, -.369],
-    [.125, G.carryY + .574, -.369]
+    [.125, X_CHAIN.base + 2 * X_CHAIN.radius, MAST_Z],
+    [.125, G.carryY + .574, MAST_Z]
   ], .006, M.line, .025);
-  box(staticCarriage, [.024, .036, .030], [.125, 1.90, -.369], M.base, .002);
+  box(staticCarriage, [.046, .036, .030], [.115, 1.90, MAST_Z], M.base, .002);
 
   // Intermediate Telescopic Slide (Stage 2 Lift)
-  box(staticLift, [.122, .820, .064], [0, .670, -.281], M.alu, .005);
+  // Each stage keeps both pairs of runner blocks on its rails from the pick height to the travel height.
+  box(staticLift, [.122, .700, .064], [0, .450, -.334], M.alu, .005);
   // Runner blocks gripping Carriage linear rails
-  for (const xx of [-.052, .052]) for (const yy of [.96, .42]) {
-    box(staticLift, [.030, .055, .028], [xx, yy, -.318], M.graphite, .003);
+  for (const xx of [-.052, .052]) for (const yy of STAGE.liftBlocks) {
+    box(staticLift, [.030, .055, .014], [xx, yy, -.370], M.graphite, .003);
   }
   // Linear rails on front face of Stage 2 for Stage 3 Tooling Head
   for (const xx of [-.038, .038]) {
-    bar(staticLift, [xx, .28, -.246], [xx, 1.06, -.246], .014, .012, M.nickel);
+    bar(staticLift, [xx, STAGE.headRail[0], -.296], [xx, STAGE.headRail[1], -.296], .014, .012, M.nickel);
   }
+  // Belt clamp, and the 2:1 belt that carries the tooling head along with the slide
+  box(staticLift, [.040, .050, .012], [0, .330, -.3705], M.graphite, .002);
+  box(staticLift, [.020, .660, .002], [0, .450, -.2965], M.rubber);
+  for (const yy of [.115, .785]) box(staticLift, [.032, .026, .008], [0, yy, -.299], M.black, .002);
 
   // Tooling Head Mast & Crossbeam (Stage 3)
-  box(staticHead, [.084, .700, .065], [0, .430, -.220], M.graphite, .006);
+  box(staticHead, [.084, .700, .052], [0, .430, -.262], M.graphite, .006);
   // Runner blocks on Tooling Head gripping Stage 2 rails
-  for (const xx of [-.038, .038]) for (const yy of [.70, .35]) {
-    box(staticHead, [.026, .048, .024], [xx, yy, -.246], M.graphite, .003);
+  for (const xx of [-.038, .038]) for (const yy of STAGE.headBlocks) {
+    box(staticHead, [.026, .048, .014], [xx, yy, -.291], M.graphite, .003);
   }
-  box(staticHead, [.095, .053, .172], [0, .117, -.199], M.rail, .004);
+  box(staticHead, [.095, .053, .170], [0, .117, -.198], M.rail, .004);
   // Rigid central carrier bridge plate spanning from rear mast mount all the way to front crossbar
   box(staticHead, [.220, .046, .448], [0, .113, .004], M.base, .007);
 
@@ -677,7 +762,7 @@ function buildLoader(s, d, M, wires) {
 
   // Heavy anodized corner cross-clamp blocks securing longitudinal spars to transverse bars with hex hardware
   for (const sideX of [-.120, .120]) for (const barZ of [-.194, .194]) {
-    box(staticHead, [.052, .046, .052], [sideX, .085, barZ], M.graphite, .003);
+    box(staticHead, [.050, .046, .050], [sideX, .085, barZ], M.graphite, .003);
     pin(staticHead, .0045, .008, [sideX, .110, barZ], M.nickel, 'y', 6);
   }
 
@@ -687,31 +772,38 @@ function buildLoader(s, d, M, wires) {
   }
 
   // Central Multi-Port Vacuum Ejector Manifold
-  box(staticHead, [.133, .059, .202], [0, .104, 0], M.blue, .007);
-  fitting(staticHead, [.070, .115, -.080], 'z', M.brass, M.black, .009);
+  box(staticHead, [.133, .059, .202], [0, .1635, 0], M.blue, .007);
+  fitting(staticHead, [.030, .165, -.102], 'z', M.brass, M.black, .010, -1);
+  for (const dx of [-.050, .050]) for (const dz of [-.085, .085]) pin(staticHead, .0045, .007, [dx, .195, dz], M.nickel, 'y', 6);
 
   // Moving Lower Tow Bracket on Tooling Head solidly gripping bottom of Y_CHAIN at y = 0.550m
-  box(staticHead, [.054, .042, .054], [.221, .550, -.355], M.base, .004);
-  fitting(staticHead, [.221, .522, -.355], 'y', M.brass, M.black, .010);
+  box(staticHead, [.054, .042, .060], [.221, .550, MAST_Z], M.base, .004);
+  // Arm from the tooling mast to the chain bracket, routed below the carriage cheeks
+  box(staticHead, [.200, .030, .024], [.135, .380, -.262], M.base, .003);
+  box(staticHead, [.028, .030, .152], [.221, .380, -.326], M.base, .003);
+  box(staticHead, [.028, .200, .020], [.221, .468, -.392], M.base, .003);
+  fitting(staticHead, [.221, .574, MAST_Z], 'y', M.brass, M.black, .010);
   // Pneumatic main air supply line from Y_CHAIN fitting into central vacuum manifold fitting
-  wire(staticHead, [[.221, .515, -.355], [.221, .250, -.280], [.150, .140, -.180], [.070, .115, -.080]], .006, M.hose, .022);
+  wire(staticHead, [[.221, .586, MAST_Z], [.221, .620, MAST_Z], [.221, .620, -.360], [.242, .560, -.350], [.242, .250, -.280], [.150, .185, -.215], [.030, .165, -.190], [.030, .165, -.114]], .006, M.hose, .022);
 
   // 4 Industrial Suction Cup Assemblies with Push-In Fittings
   for (const xx of [-.173, .173]) for (const zz of [-.194, .194]) {
     pin(staticHead, .012, .045, [xx, .051, zz], M.nickel, 'y', 12);
     pin(staticHead, .023, .012, [xx, .034, zz], M.black, 'y', 24, .030);
     pin(staticHead, .020, .012, [xx, .022, zz], M.rubber, 'y', 24, .032);
-    pin(staticHead, .024, .015, [xx, .008, zz], M.rubber, 'y', 24, .034);
-    fitting(staticHead, [xx, .074, zz], 'y', M.brass, M.black, .008);
-    wire(staticHead, [[Math.sign(xx) * .057, .112, Math.sign(zz) * .07], [xx, .115, Math.sign(zz) * .105], [xx, .103, zz], [xx, .074, zz]], .0045, M.hose, .024);
+    pin(staticHead, .024, .015, [xx, .008, zz], M.rubber, 'y', 24, G.cupR);
+    const sx = Math.sign(xx), sz = Math.sign(zz);
+    fitting(staticHead, [xx, .102, zz], 'y', M.brass, M.black, .009);
+    fitting(staticHead, [sx * .068, .165, sz * .060], 'x', M.brass, M.black, .009, sx);
+    wire(staticHead, [[sx * .078, .165, sz * .060], [xx, .165, sz * .060], [xx, .165, zz], [xx, .112, zz]], .0045, M.hose, .030);
   }
 
-  const led = pin(head, .0075, .004, [.072, .123, .054], ink(0x737f6f), 'x');
+  const led = pin(head, .0075, .004, [.067, .165, .015], ink(0x737f6f), 'x');
   led.castShadow = false;
 
   // Vertical Drag Chain Coordinate System (Mounted at Y = G.carryY + 0.550m)
   const zAxis = new T.Group(); carriage.add(zAxis);
-  zAxis.position.set(.125, G.carryY + .550, -.369); zAxis.rotation.z = -PI / 2;
+  zAxis.position.set(.125, G.carryY + .550, MAST_Z); zAxis.rotation.z = -PI / 2;
   const yChain = dragChain(zAxis, Y_CHAIN, .041, .024, .028, M.black, M.rail);
   [staticCarriage, staticLift, staticHead].forEach(batch);
 
@@ -742,13 +834,14 @@ function buildLoader(s, d, M, wires) {
   box(s, [.148, .108, .106], [-2.16, .137, z - .065], M.base, .006);
   fitting(s, [-2.16, .191, z - .065], 'y', M.brass, M.black, .010);
   wire(wires.signal, [[-2.16, .20, z - .165], [-2.16, .20, z - .065], [-2.16, .191, z - .065]], .007, M.line, .025);
-  fitting(s, [-2.192, .105, z - .121], 'z', M.alu, M.black, .010);
+  fitting(s, [-2.192, .105, z - .121], 'z', M.alu, M.black, .010, -1);
 
   return (machine, a) => {
     const cx = lerp(machine.prev.x, machine.head.x, a), cy = lerp(machine.prev.cupY, machine.head.cupY, a);
     carriage.position.set(cx, 0, z);
+    setLift(machine.tableY);
     head.position.y = cy;
-    lift.position.y = lerp(cy, G.carryY, .50);
+    lift.position.y = slideHeight(cy);
     xChain(cx);
     yChain(zCarrierPosition(cy));
     led.material.color.setHex(machine.head.plate?.state === 'gripped' ? 0x94f4bf : 0x59665e);
@@ -774,38 +867,40 @@ function buildActuator(s, d, M, wires) {
     const stationary = new T.Group(); s.add(stationary);
     for (const x of [-1.70, -.600]) {
       for (const dz of [-.206, .206]) supports(stationary, M, x, z + dz, .77);
-      box(stationary, [.115, .087, .515], [x, .782, z], M.base, .005);
+      box(stationary, [.115, .062, .515], [x, .769, z], M.base, .005);
+      box(stationary, [.046, .042, .112], [x, .8185, z], M.graphite, .004); // cradle under the tube
+      for (const dz of [-.189, .189]) box(stationary, [.082, .020, .072], [x, .8085, z + dz], M.graphite, .003);
       box(stationary, [.071, .032, .518], [x, .726, z], M.rail, .004);
     }
-    box(stationary, [.48, .086, .021], [-1.096, .771, z + .231], M.base, .004);
+    box(stationary, [1.0, .086, .021], [-1.150, .771, z + .231], M.base, .004);
+    box(stationary, [.145, .165, .022], [-1.4175, .6575, z + .211], M.base, .003);
     tag(stationary, [.288, .064], [-1.096, .771, z + .242], title, stationTag, { width: 240, accent });
 
     // Main Cylinder Housing & High-Tensile Tie Rods
-    box(stationary, [length - .070, .098, .099], [mid, y, z], M.alu, .008);
-    for (const sign of [-1, 1]) for (const dz of [-.039, .039]) {
-      pin(stationary, .0064, length, [mid, y + sign * .047, z + dz], M.nickel, 'x', 12);
-      for (const x of [CYL_BACK - .013, CYL_FRONT + .013]) pin(stationary, .010, .017, [x, y + sign * .047, z + dz], M.rail, 'x', 6);
+    // ISO 15552 proportions for an 80 mm bore: 95 mm covers, tie rods 72 mm apart, 25 mm rod
+    pin(stationary, .043, length - .040, [mid, y, z], M.alu, 'x');
+    for (const dy of [-.036, .036]) for (const dz of [-.036, .036]) {
+      pin(stationary, .005, length, [mid, y + dy, z + dz], M.nickel, 'x', 12);
+      for (const x of [CYL_BACK - .026, CYL_FRONT + .026]) pin(stationary, .0085, .010, [x, y + dy, z + dz], M.rail, 'x', 6);
     }
-    for (const x of [CYL_BACK, CYL_FRONT]) box(stationary, [.038, .133, .134], [x, y, z], M.rail, .006);
-    pin(stationary, .028, .027, [CYL_FRONT + .024, y, z], M.graphite, 'x');
+    for (const x of [CYL_BACK, CYL_FRONT]) box(stationary, [.044, .095, .095], [x, y, z], M.rail, .006);
+    pin(stationary, .0225, .024, [CYL_FRONT + .032, y, z], M.graphite, 'x');
 
     // Dual Linear Guide Shafts & Pillow Blocks
     for (const dz of [-.189, .189]) {
       pin(stationary, .0235, length - .035, [mid - .012, y, z + dz], M.graphite, 'x');
-      for (const x of [CYL_BACK + .03, CYL_FRONT + .022]) {
-        box(stationary, [.082, .073, .072], [x - .026, y, z + dz], M.rail, .006);
-        pin(stationary, .025, .027, [x + .013, y, z + dz], M.alu, 'x');
-      }
+      for (const x of [-1.70, -.600]) box(stationary, [.082, .073, .072], [x, y, z + dz], M.rail, .006);
+      pin(stationary, .026, .020, [-.540, y, z + dz], M.alu, 'x');
     }
 
     // Moving Pusher Paddle Assembly
     const mobile = new T.Group(); d.add(mobile); mobile.position.set(G.paddleRest, y, z);
-    pin(mobile, .016, rodLength, [-.039 - rodLength / 2, 0, 0], M.nickel, 'x', 22);
+    pin(mobile, .0125, rodLength, [-.039 - rodLength / 2, 0, 0], M.nickel, 'x', 22);
     for (const dz of [-.189, .189]) pin(mobile, .0125, rodLength, [-.039 - rodLength / 2, 0, dz], M.nickel, 'x', 20);
     box(mobile, [.046, .056, .444], [-.038, 0, 0], M.alu, .004);
-    box(mobile, [.019, .068, .493], [-.0155, .001, 0], M.yellow, .003);
-    box(mobile, [.0065, .043, .456], [-.00325, -.011, 0], M.shade, .002);
-    for (const dz of [-.197, -.114, .114, .197]) pin(mobile, .006, .008, [-.057, .006, dz], M.nickel, 'x', 6);
+    box(mobile, [.019, .064, .493], [-.0155, .003, 0], M.yellow, .003);
+    box(mobile, [.0065, .043, .456], [-.00325, -.010, 0], M.shade, .002);
+    for (const dz of [-.197, -.114, .114, .197]) pin(mobile, .006, .012, [-.059, .006, dz], M.nickel, 'x', 6);
     batch(mobile);
     mobiles.push({ key, mobile });
 
@@ -821,14 +916,14 @@ function buildActuator(s, d, M, wires) {
     pin(s, .027, .070, [regulatorX, regulatorY - .056, vz], matte(0x3c5559, .38, .35));
     pin(s, .029, .017, [regulatorX, regulatorY - .094, vz], M.graphite, 'y', 20);
     pin(s, .019, .025, [regulatorX, regulatorY + .037, vz], M.graphite, 'y', 16);
-    pin(s, .025, .012, [regulatorX, regulatorY - .003, vz + .044], M.graphite, 'z');
-    pin(s, .020, .004, [regulatorX, regulatorY - .003, vz + .051], M.white, 'z');
-    bar(s, [regulatorX - .007, regulatorY - .010, vz + .054], [regulatorX + .010, regulatorY + .006, vz + .054], .0027, .002, M.black);
+    pin(s, .025, .012, [regulatorX, regulatorY - .003, vz + .037], M.graphite, 'z');
+    pin(s, .020, .004, [regulatorX, regulatorY - .003, vz + .044], M.white, 'z');
+    bar(s, [regulatorX - .007, regulatorY - .010, vz + .047], [regulatorX + .010, regulatorY + .006, vz + .047], .0027, .002, M.black);
     // Push-in Brass Fitting on air supply input port of regulator
     pin(s, .012, .008, [regulatorX - .0385, regulatorY, vz], M.base, 'x');
     fitting(s, [regulatorX - .040, regulatorY, vz], 'x', M.brass, M.black, .010, -1);
     // Machined brass union hex nipple between regulator and solenoid manifold
-    pin(s, .011, .038, [(regulatorX + .0385 + vx - .080) / 2, regulatorY, vz], M.brass, 'x', 6);
+    pin(s, .011, .084, [(regulatorX + .0385 + vx - .080) / 2, regulatorY, vz], M.brass, 'x', 6);
     fitting(s, [vx - .080, regulatorY, vz], 'x', M.brass, M.black, .009, 1);
 
     // Shop Air Supply Drop Standpipe (in clear bay between legs, ZERO collision with leg foot)
@@ -839,8 +934,9 @@ function buildActuator(s, d, M, wires) {
     wire(wires.air, [[spX, .102, spZ], [spX, .165, spZ], [spX, regulatorY, spZ], [regulatorX - .056, regulatorY, vz]], .0068, M.hose, .035);
 
     // Cylinder Work Port Hoses & Magnetic Reed Proximity Switches
-    for (const [i, x] of [CYL_BACK + .052, CYL_FRONT - .052].entries()) {
-      fitting(s, [x, y + .065, z + .014], 'y', M.brass, M.black, .011);
+    for (const [i, port] of [CYL_BACK, CYL_FRONT].entries()) {
+      const x = port + (i ? -.052 : .052);
+      fitting(s, [port, y + .050, z], 'y', M.brass, M.black, .011);
       const portOffset = i ? .049 : -.049;
       const turnX = i ? vx + .08 : vx - .08;
       // Work port supply hose runs strictly above cylinder in open clearance:
@@ -850,15 +946,15 @@ function buildActuator(s, d, M, wires) {
         [vx + portOffset, .720, vz],
         [vx + portOffset, .720, z + .055],
         [turnX, y + .085, z + .055],
-        [turnX, y + .085, z + .014],
-        [x, y + .085, z + .014],
-        [x, y + .071, z + .014]
+        [turnX, y + .085, z],
+        [port, y + .085, z],
+        [port, y + .062, z]
       ], .0055, M.hose, .018);
       // Magnetic reed switches clipped into cylinder profile slot
-      box(s, [.037, .013, .018], [x + (i ? -.025 : .025), y + .061, z - .031], M.black, .003);
+      box(s, [.037, .016, .018], [x + (i ? -.025 : .025), y + .049, z - .036], M.black, .003);
       // Sensor cable routes neatly along profile slot and passes underneath cylinder in open bay
       wire(wires.signal, [
-        [x + (i ? -.025 : .025), y + .061, z - .032],
+        [x + (i ? -.025 : .025), y + .055, z - .038],
         [x + (i ? -.025 : .025), y + .061, z - .054],
         [vx + .06, y + .061, z - .054],
         [vx + .06, .660, z - .054],
@@ -868,7 +964,7 @@ function buildActuator(s, d, M, wires) {
     }
 
     // Indicator Diagnostic LEDs
-    const lights = [-1.628, -.615].map((x) => pin(d, .0052, .004, [x, y + .069, z - .031], ink(0x404840), 'y'));
+    const lights = [CYL_BACK + .077, CYL_FRONT - .077].map((x) => pin(d, .0052, .004, [x, y + .058, z - .036], ink(0x404840), 'y'));
     stationLights.push({ key, lights });
     const coil = pin(d, .0064, .004, [vx + .060, vy + .036, vz + .014], ink(0x404840), 'y');
     coils.push({ key, coil });
@@ -891,7 +987,7 @@ function buildActuator(s, d, M, wires) {
     fitting(s, [-.540, .461, bz + .20], 'y', M.alu, M.black, .009);
   }
   // Enclosed continuous main signal trunk cable inside the raceway
-  wire(wires.signal, [[-.540, .440, 2.65 + .20], [-.540, .440, -.440]], .0055, M.line, .020);
+  wire(wires.signal, [[-.540, .440, 2.65 + .20], [-.540, .440, .74], [-.510, .484, .62], [-.510, .484, -.62]], .0055, M.line, .020);
 
   return (machine, a) => {
     STATIONS.forEach(({ key }, idx) => {
@@ -906,6 +1002,20 @@ function buildActuator(s, d, M, wires) {
   };
 }
 
+// Welded table frame: four legs on foot plates, tied near the floor
+function tableFrame(s, M, [x0, x1], [z0, z1], under) {
+  for (const x of [x0, x1]) for (const z of [z0, z1]) {
+    extrusion(s, .060, under - .010, [x, under / 2 + .004, z], M.rail, 'y');
+    box(s, [.110, .014, .110], [x, .007, z], M.graphite, .003);
+    for (const off of [-.040, .040]) pin(s, .007, .008, [x + off, .017, z + off], M.nickel, 'y', 6);
+  }
+  for (const z of [z0, z1]) box(s, [x1 - x0 - .058, .040, .030], [(x0 + x1) / 2, .150, z], M.base, .004);
+  for (const x of [x0, x1]) {
+    box(s, [.030, .040, z1 - z0 - .058], [x, .205, (z0 + z1) / 2], M.base, .004);
+    box(s, [.050, .044, z1 - z0 - .058], [x, under - .020, (z0 + z1) / 2], M.base, .004);
+  }
+}
+
 function buildRollerStations(s, M, makeRoller) {
   const u = .026;
   const define = (kind, positions, zStation) => positions.map((q) => {
@@ -915,19 +1025,19 @@ function buildRollerStations(s, M, makeRoller) {
     return { x, y: h - Math.cos(angle) * u, z, q };
   });
 
-  const BAYS = [
+  const bays = [
     { z: 0.95, name: 'BAIE 01 : RETOUCHE', sub: 'ÉBAVURAGE & POLISSAGE (Sc, Pa)', accent: '#f2b05f', color: matte(0x4a3b2b, .55, .35) },
     { z: 1.80, name: 'BAIE 02 : OUTILLAGE', sub: 'USURE CYLINDRES (PS, RS)', accent: '#62b0d9', color: matte(0x283b48, .55, .35) },
     { z: 2.65, name: 'BAIE 03 : REBUT', sub: 'REFUSION FOUR À ARC (Cr, In)', accent: '#fe745d', color: matte(0x482824, .55, .35) },
   ];
 
   const allChuteRollers = [];
-  BAYS.forEach((bay) => {
+  bays.forEach((bay) => {
     const rollers = define('chute', rejectRollerX, bay.z);
     allChuteRollers.push(...rollers);
     for (const data of rollers) {
       for (const sign of [-1, 1]) {
-        pin(s, .015, .036, [data.x, data.y, data.z + .382 * sign], M.base, 'z', 14);
+        pin(s, .015, .036, [data.x, data.y, data.z + .375 * sign], M.base, 'z', 14);
       }
     }
     // Structural guide rails and containment hopper for this bay
@@ -936,62 +1046,71 @@ function buildRollerStations(s, M, makeRoller) {
     for (const sign of [-1, 1]) {
       const rz = bay.z + sign * .375;
       // Parallel chute guide rail bars running strictly from conveyor side frame (X = 0.440m) down the chute
-      for (const [a, b] of [[.440, .74], [.74, 1.12], [1.12, 1.433]]) {
-        bar(s, [a, support('chute', a).h + .008, rz], [b + .008, support('chute', b).h + .008, rz], .030, .065, M.rail, .004);
+      for (const [a, b] of [[.440, .74], [.74, 1.12], [1.12, 1.452]]) {
+        bar(s, [a, support('chute', a).h + .008, rz], [b + .008, support('chute', b).h + .008, rz], .065, .030, M.rail, .004);
       }
-      supports(s, M, .965, rz, .757);
-      // Containment hopper sidewalls placed at bay.z +/- 0.418m (59mm clearance to sheet edge)
-      box(s, [1.44, .284, .038], [1.775, .299, bay.z + sign * .418], bay.color, .008);
     }
-    box(s, [1.38, .042, .800], [1.806, G.scrapY - .021, bay.z], M.graphite, .009);
-    box(s, [.055, .295, .820], [G.scrapStop + G.plateW / 2 + .025, .305, bay.z], bay.color, .009);
-    box(s, [.043, .093, .800], [1.092, .196, bay.z], bay.color, .007);
-    box(s, [.056, .025, .820], [G.scrapStop + G.plateW / 2 + .025, .453, bay.z], M.yellow, .004);
-    box(s, [1.45, .023, .044], [1.770, .449, bay.z + .418], M.yellow, .004);
-    for (const xx of [1.18, 1.46, 2.08, 2.36]) box(s, [.039, .247, .029], [xx, .303, bay.z + .436], M.rail, .005);
-    for (const x of [1.24, 2.31]) for (const z of [bay.z - .345, bay.z + .345]) box(s, [.151, .129, .124], [x, .075, z], M.graphite, .007);
+    // Table just under the end of the chute, so that a plate never drops on its nose
+    const stopX = G.scrapStop + G.plateW / 2;
+    box(s, [1.38, .042, .848], [1.806, G.scrapY - .021, bay.z], M.graphite, .009);
+    box(s, [.055, .295, .820], [stopX + .030, G.scrapY + .130, bay.z], bay.color, .009);
+    box(s, [.043, .093, .800], [1.096, G.scrapY + .021, bay.z], bay.color, .007);
+    box(s, [.058, .025, .822], [stopX + .030, G.scrapY + .278, bay.z], M.yellow, .004);
+    for (const dz of [-.20, .20]) box(s, [.010, .056, .090], [stopX + .0053, G.scrapY + .028, bay.z + dz], M.rubber, .002);
+    tableFrame(s, M, [1.24, 2.31], [bay.z - .345, bay.z + .345], G.scrapY - .042);
   });
 
-  // Factory divider capping posts between sorting chute mouths along conveyor edge (X = 0.440m)
-  // Strictly flush with conveyor side, leaving full 150mm clearance to plates on the belt (never intruding into the belt zone)
-  const entranceH = support('chute', .440).h;
-  for (const divZ of [1.375, 2.225]) {
-    box(s, [.042, .072, .095], [.440, entranceH + .010, divZ], M.base, .004);
-    box(s, [.044, .014, .097], [.440, entranceH + .048, divZ], M.yellow, .002);
+  // One wall and one pair of legs between neighbouring bays, plus one at each end.
+  [[.532, .530, .07], [1.375, 1.375, .126], [2.225, 2.225, .126], [3.068, 3.070, .07]].forEach(([wallZ, legZ, width], i) => {
+    box(s, [1.44, .284, .038], [1.775, G.scrapY + .124, wallZ], M.base, .008);
+    box(s, [1.45, .023, .044], [1.770, G.scrapY + .274, wallZ], M.yellow, .004);
+    if (i % 3 === 0) for (const xx of [1.18, 1.46, 2.08, 2.36]) box(s, [.039, .247, .020], [xx, G.scrapY + .128, wallZ + (i ? .024 : -.024)], M.rail, .004);
+    supports(s, M, .965, legZ, .765);
+    box(s, [.072, .024, width], [.965, .771, legZ + (i === 0 ? .015 : i === 3 ? -.015 : 0)], M.base, .003);
+  });
+
+  // Transfer plate between the belt edge and the first roller of each bay
+  for (const { z } of bays) {
+    box(s, [.106, .004, .690], [.461, .8175, z], M.nickel, .001);
+    for (const dz of [-.22, .22]) box(s, [.050, .036, .030], [.470, .799, z + dz], M.base, .002);
   }
-  // Upstream and downstream boundary end-posts
-  box(s, [.042, .072, .044], [.440, entranceH + .010, 0.555], M.base, .004);
-  box(s, [.044, .014, .046], [.440, entranceH + .048, 0.555], M.yellow, .002);
-  box(s, [.042, .072, .044], [.440, entranceH + .010, 3.045], M.base, .004);
-  box(s, [.044, .014, .046], [.440, entranceH + .048, 3.045], M.yellow, .002);
+
+  // Capped posts between the chute mouths, bolted to the conveyor side rail
+  const entranceH = support('chute', .440).h;
+  for (const [z, length] of [[.555, .044], [1.375, .095], [2.225, .095], [3.045, .044]]) {
+    box(s, [.030, .088, length], [.452, entranceH + .002, z], M.base, .004);
+    box(s, [.032, .014, length + .002], [.452, entranceH + .048, z], M.yellow, .002);
+  }
 
   const outRollers = define('runout', outRollerZ, 0);
   for (const data of outRollers) {
     for (const sign of [-1, 1]) {
-      pin(s, .015, .04, [data.x + .424 * sign, data.y, data.z], M.base, 'x', 14);
+      pin(s, .015, .04, [data.x + .444 * sign, data.y, data.z], M.base, 'x', 14);
     }
   }
 
   const rollerVisual = [
-    ...allChuteRollers.map((r) => ({ ...r, kind: 'chute', mesh: makeRoller('z', u, .740, [r.x, r.y, r.z], M.alu, M.rail) })),
+    ...allChuteRollers.map((r) => ({ ...r, kind: 'chute', mesh: makeRoller('z', u, .700, [r.x, r.y, r.z], M.alu, M.rail) })),
     ...outRollers.map((r) => ({ ...r, kind: 'runout', mesh: makeRoller('x', u, .827, [r.x, r.y, r.z], M.alu, M.rail) }))
   ];
 
   for (const sign of [-1, 1]) {
-    const ox = sign * .438;
-    for (const [a, b] of [[3.135, 3.41], [3.41, 3.810]]) bar(s, [ox, support('runout', a).h + .008, a], [ox, support('runout', b).h + .008, b + .005], .042, .068, M.rail, .004);
-    bar(s, [sign * .470, support('runout', 3.135).h + .008, 2.94], [ox, support('runout', 3.135).h + .008, 3.135], .042, .068, M.rail, .004);
-    box(s, [.042, .068, .016], [ox, support('runout', 3.810).h + .008, 3.810], M.base, .003);
-    box(s, [.044, .016, .018], [ox, support('runout', 3.810).h + .042, 3.810], M.yellow, .002);
-    supports(s, M, ox, 3.67, .681);
-    box(s, [.040, .195, 1.075], [sign * .475, .284, 4.23], M.base, .008);
+    const ox = sign * .459;
+    for (const [a, b] of [[3.135, 3.41], [3.41, 3.842]]) bar(s, [ox, support('runout', a).h + .008, a], [ox, support('runout', b).h + .008, b + .005], .042, .068, M.rail, .004);
+    box(s, [.042, .068, .070], [ox, support('runout', 3.135).h + .008, 3.110], M.rail, .004);
+    box(s, [.046, .068, .016], [ox, support('runout', 3.846).h + .008, 3.846], M.base, .003);
+    box(s, [.048, .016, .018], [ox, support('runout', 3.846).h + .042, 3.846], M.yellow, .002);
+    supports(s, M, ox, 3.67, .705);
+    box(s, [.040, .182, 1.028], [sign * .475, G.outputY + .050, 4.226], M.base, .008);
   }
 
-  box(s, [.941, .047, 1.110], [0, G.outputY - .0235, 4.19], M.graphite, .010);
-  box(s, [.963, .203, .044], [0, .292, G.outputStop + G.plateL / 2 + .022], M.base, .006);
-  box(s, [.965, .023, .046], [0, .396, G.outputStop + G.plateL / 2 + .022], M.yellow, .004);
-  tag(s, [.363, .104], [0, .278, G.outputStop + G.plateL / 2 + .046], 'CONFORME', '04 / QUALITÉ SUPÉRIEURE', { width: 256, accent: '#91cdb1' });
-  for (const x of [-.354, .354]) for (const z of [3.76, 4.61]) box(s, [.116, .191, .116], [x, .10, z], M.base, .006);
+  const stopZ = G.outputStop + G.plateL / 2;
+  box(s, [.941, .047, 1.030], [0, G.outputY - .0235, 4.230], M.graphite, .010);
+  box(s, [.963, .203, .044], [0, G.outputY + .067, stopZ + .030], M.base, .006);
+  box(s, [.965, .023, .046], [0, G.outputY + .171, stopZ + .030], M.yellow, .004);
+  for (const dx of [-.20, .20]) box(s, [.090, .070, .010], [dx, G.outputY + .035, stopZ + .0053], M.rubber, .002);
+  tag(s, [.363, .104], [0, G.outputY + .053, stopZ + .054], 'SORTIE', 'TÔLES ACCEPTÉES', { width: 256, accent: '#91cdb1' });
+  tableFrame(s, M, [-.40, .40], [3.79, 4.67], G.outputY - .047);
 
   return (machine, alpha) => {
     rollerVisual.forEach((row, i) => {
@@ -1005,19 +1124,44 @@ function buildRollerStations(s, M, makeRoller) {
 }
 
 function guards(s, M) {
-  const x = 2.67;
-  // Fencing upright posts
-  for (const z of [.45, 1.35, 2.25, 3.15]) {
-    extrusion(s, .054, 1.22, [x, .648, z], M.yellow, 'y');
-    box(s, [.123, .028, .118], [x, .019, z], M.rail, .004);
-    for (const off of [-.037, .037]) pin(s, .0085, .009, [x + off, .039, z], M.nickel, 'y', 6);
+  const x = 2.67, high = 1.80;
+  const post = (px, pz) => {
+    extrusion(s, .054, high - .04, [px, high / 2 + .010, pz], M.yellow, 'y');
+    box(s, [.058, .012, .058], [px, high - .002, pz], M.black, .004);
+    box(s, [.123, .028, .118], [px, .019, pz], M.rail, .004);
+    for (const off of [-.044, .044]) pin(s, .0085, .009, [px + off, .037, pz], M.nickel, 'y', 6);
+  };
+  for (const z of [.40, 1.35, 2.25, 3.20]) post(x, z);
+  // Welded mesh along the back, 50 mm openings
+  const top = high - .06, low = .169, mid = (top + low) / 2;
+  for (const [a, b] of [[.40, 1.35], [1.35, 2.25], [2.25, 3.20]]) {
+    const cc = (a + b) / 2, w = b - a - .050;
+    for (const y of [low, top]) box(s, [.034, .034, w], [x, y, cc], M.base, .005);
+    const nz = Math.round(w / .05), ny = Math.round((top - low) / .05);
+    for (let i = 1; i < nz; i++) pin(s, .0025, top - low, [x, mid, cc - w / 2 + i * w / nz], M.cage, 'y', 6);
+    for (let i = 1; i < ny; i++) pin(s, .0025, w, [x + .0045, low + i * (top - low) / ny, cc], M.cage, 'z', 6);
   }
-  // Horizontal frame bars and wire safety mesh
-  for (const cc of [.90, 1.80, 2.70]) {
-    for (const y of [.169, 1.19]) box(s, [.038, .038, .86], [x, y, cc], M.base, .005);
-    for (let i = 0; i < 10; i++) pin(s, .0035, .99, [x, .68, cc - .39 + i * .088], M.cage, 'y', 6);
-    for (let i = 0; i < 11; i++) pin(s, .0035, .84, [x + .003, .198 + i * .096, cc], M.cage, 'z', 6);
+  // Clear polycarbonate returns close both ends, so nobody can reach the bays from the side
+  for (const z of [.40, 3.20]) {
+    post(.78, z);
+    const a = .78 + .025, b = x - .025, cc = (a + b) / 2;
+    for (const y of [low, top]) box(s, [b - a, .034, .034], [cc, y, z], M.base, .005);
+    box(s, [b - a - .004, top - low - .030, .006], [cc, mid, z], M.clear, 0, false);
   }
+
+  // Type 4 light curtain on the operator side of the ejectors
+  const lx = -2.05;
+  for (const [z, face] of [[.42, 1], [3.18, -1]]) {
+    box(s, [.150, .018, .150], [lx, .009, z], M.graphite, .003);
+    for (const dx of [-.055, .055]) for (const dz of [-.055, .055]) pin(s, .007, .010, [lx + dx, .017, z + dz], M.nickel, 'y', 6);
+    box(s, [.062, 1.42, .050], [lx, .722, z], M.yellow, .005);
+    box(s, [.030, 1.20, .006], [lx, .800, z + face * .026], M.black, .001);
+    box(s, [.066, .012, .054], [lx, 1.436, z], M.black, .003);
+    pin(s, .005, .004, [lx, 1.415, z + face * .027], M.glowGreen, 'z', 10);
+  }
+  box(s, [.050, .014, 2.62], [lx, .007, 1.80], M.rail, .003);
+  box(s, [.050, .014, 1.30], [lx, .007, -.295], M.rail, .003);
+  box(s, [.200, .014, .050], [lx + .075, .007, -.920], M.rail, .003);
 
   // Metal Class Identification Badges mounted directly ON the safety net wire mesh at eye level (Y = 0.90m)
   // Perfectly visible across the line, completely unobstructed by hoppers!
@@ -1029,16 +1173,17 @@ function guards(s, M) {
 
   FENCE_LABELS.forEach(({ z, name, sub, accent }) => {
     // Mounting backplate attached to mesh
-    box(s, [.018, .172, .480], [x - .024, .90, z], M.graphite, .004);
+    box(s, [.018, .172, .480], [x - .012, .90, z], M.graphite, .004);
     for (const dz of [-.21, .21]) for (const dy of [-.065, .065]) {
-      pin(s, .007, .014, [x - .030, .90 + dy, z + dz], M.nickel, 'x', 6);
+      pin(s, .007, .014, [x - .018, .90 + dy, z + dz], M.nickel, 'x', 6);
     }
     // High-contrast, sharp engraved tag facing the operator aisle
-    tag(s, [.46, .155], [x - .034, .90, z], name, sub, { angleY: -PI / 2, width: 290, accent });
+    tag(s, [.46, .155], [x - .0225, .90, z], name, sub, { angleY: -PI / 2, width: 290, accent });
   });
 
   // Top rail general safety warning tag
-  tag(s, [.34, .12], [x - .030, 1.16, 3.15], 'ACCÈS DANGER', 'MOUVEMENTS AUTOMATIQUES', { angleY: -PI / 2, width: 240, accent: '#e7a23d' });
+  box(s, [.010, .130, .350], [x - .0325, 1.62, 3.20], M.graphite, .002);
+  tag(s, [.34, .12], [x - .0385, 1.62, 3.20], 'ACCÈS DANGER', 'MOUVEMENTS AUTOMATIQUES', { angleY: -PI / 2, width: 240, accent: '#e7a23d' });
 }
 
 function staticRouting(s, wires, M, lightY) {
@@ -1060,29 +1205,30 @@ function staticRouting(s, wires, M, lightY) {
       [gx, 1.850, colZ],
       [gx, 1.718, colZ],
       [gx, .267, colZ],
-      [.682, .208, -.475],
-      [1.05 + .078 * i, .208, -.925],
-      [1.05 + .078 * i, .184, -.93]
+      [.682, .150, -.475],
+      [1.05 + .078 * i, .145, -.925],
+      [1.05 + .078 * i, .192, -.93]
     ], .0059, M.line, .045);
   }
   for (const sign of [-1, 1]) {
     const z = sign * G.lightZ;
     fitting(s, [.443, lightY + .010, z], 'x', M.alu, M.black);
-    wire(wires.power, [[.447, lightY + .010, z], [gantryX + .018, lightY + .03, z], [.632, 1.075, z], [.677, 1.075, -.457], [.699, .231, -.457], [1.211, .217, -.929], [1.211, .185, -.93]], .0045, M.line, .032);
+    wire(wires.power, [[.447, lightY + .010, z], [.462, lightY + .032, z], [.470, lightY + .028, z - sign * .055], [.480, .968, z - sign * .055], [.620, .968, z - sign * .055],
+      [.677, .968, -.457], [.699, .160, -.457], [1.211, .145, -.929], [1.211, .192, -.93]], .0045, M.line, .032);
   }
   for (const sign of [-1, 1]) {
     const x = sign * G.sensorX;
     wire(wires.signal, [[x, h - .041, eye], [x + sign * .026, .719, eye], [x + sign * .032, .56, eye], [x + sign * .026, .498, eye],
-      [.535, .498, -.688], [.652, .499, -.676], [.664, .233, -.681], [1.30, .225, -.929], [1.30, .178, -.93]].filter((point, i) => sign < 0 || i !== 4), .0041, M.line, .031);
+      [.535, .498, -.688], [.652, .499, -.676], [.664, .160, -.681], [1.30, .145, -.929], [1.30, .192, -.93]].filter((point, i) => sign < 0 || i !== 4), .0041, M.line, .031);
   }
-  wire(wires.signal, [[-.485, .829, -.44], [-.537, .777, -.44], [-.541, .578, -.44], [-.542, .498, -.628], [.510, .498, -.628], [.598, .52, -.648]], .0047, M.line, .042);
-  box(s, [1.108, .046, .064], [0, .501, -.659], M.graphite, .003);
+  wire(wires.signal, [[-.485, .824, -.44], [-.521, .790, -.480], [-.521, .578, -.480], [-.520, .498, -.628], [.510, .498, -.628], [.598, .52, -.648]], .0047, M.line, .042);
+  box(s, [1.054, .046, .064], [.027, .501, -.659], M.graphite, .003);
   box(s, [.091, .085, .126], [.593, .508, -.677], M.base, .006);
   box(s, [.084, .071, .083], [-.536, .479, -.652], M.graphite, .005);
 
   // Power Cable Trunk routing along conveyor leg
-  wire(wires.power, [[-.899, .874, 3.033], [-.899, .874, 2.92], [-.872, .811, 2.86], [-.698, .758, 2.83], [-.593, .461, 2.761],
-    [-.530, .461, -.938], [-.530, .200, -.970]], .007, M.line, .042);
+  wire(wires.power, [[-.899, .874, 3.040], [-.899, .874, 2.92], [-.872, .811, 2.86], [-.698, .758, 2.83], [-.593, .484, 2.761],
+    [-.510, .484, 2.700], [-.510, .484, -.900], [-.530, .461, -.970], [-.530, .200, -.970]], .007, M.line, .042);
   fitting(s, [-.530, .195, -.970], 'y', M.brass, M.black, .011);
 
   // Electrical Junction Box bolted solidly to conveyor leg profile at X = -0.466m, Z = -1.04m
@@ -1106,11 +1252,11 @@ function staticRouting(s, wires, M, lightY) {
   // Enclosed signal line running inside floor duct
   wire(wires.signal, [[-1.48, .018, -.970], [-.530, .018, -.970], [-.530, .075, -.970]], .0045, M.line, .018);
 
-  for (const y of [.414, .66, .94, 1.207, 1.470, 1.682]) {
-    box(s, [.119, .013, .035], [.615, y, -.478], M.rail, .002);
-    box(s, [.026, .013, .025], [.695, y, -.459], M.black, .002);
+  for (const y of [.414, .66, .94, 1.207, 1.420, 1.600]) {
+    box(s, [.150, .013, .050], [.630, y, -.474], M.rail, .002);
+    box(s, [.026, .017, .025], [.695, y, -.459], M.black, .002);
   }
-  for (const z of [-.75, -.43, .03, .69, 1.10, 1.81, 2.44]) box(s, [.021, .025, .020], [-.579, .463, z], M.rail, .002);
+  for (const z of [-.75, .03, .69, 1.10, 1.81, 2.44]) box(s, [.024, .049, .020], [-.510, .484, z], M.rail, .002);
 }
 
 function buildFactoryWalls(g, M) {
@@ -1132,8 +1278,8 @@ function buildFactoryWalls(g, M) {
 
   // Structural Building Columns along Back Wall
   for (const x of [-4.5, -2.25, 0.0, 2.25]) {
-    box(g, [.24, 4.60, .024], [x, 2.30, -6.21], columnMat, .004, false);
-    box(g, [.020, 4.60, .18], [x, 2.30, -6.31], columnMat, .004, false);
+    box(g, [.24, 4.62, .024], [x, 2.31, -6.21], columnMat, .004, false);
+    box(g, [.020, 4.62, .18], [x, 2.31, -6.31], columnMat, .004, false);
     box(g, [.34, .040, .32], [x, .020, -6.23], M.graphite, .006, false);
     for (const dx of [-.12, .12]) for (const dz of [-.10, .10]) {
       pin(g, .012, .024, [x + dx, .046, -6.23 + dz], M.nickel, 'y', 6);
@@ -1157,14 +1303,14 @@ function buildFactoryWalls(g, M) {
   // 4. Continuous Galvanized Cable Tray at Y = 2.80m
   box(g, [9.0, .06, .12], [-.60, 2.80, -6.30], M.rail, .004, false);
   for (const dy of [-.018, .018]) {
-    wire(g, [[-4.8, 2.80 + dy, -6.29], [4.1, 2.80 + dy, -6.29]], .008, M.line);
+    wire(g, [[-4.8, 2.80 + dy, -6.29], [3.88, 2.80 + dy, -6.29]], .008, M.line);
   }
 
-  // 5. Heavy 480V Substation Disconnect Cabinet
+  // 5. Heavy 400V Substation Disconnect Cabinet
   const subX = -1.10, subY = 1.65, subZ = -6.28;
   box(g, [.68, .92, .24], [subX, subY, subZ], M.cabinet, .014, false);
   box(g, [.06, .16, .05], [subX - .35, subY + .02, subZ + .12], M.black, .004, false);
-  tag(g, [.30, .10], [subX, subY + .22, subZ + .13], '400V TRIPHASÉ', 'ARMOIRE FORCE 04B', { width: 220, accent: '#fe745d' });
+  tag(g, [.30, .10], [subX, subY + .22, subZ + .13], '400V TRIPHASÉ', 'ARMOIRE ÉLECTRIQUE', { width: 220, accent: '#fe745d' });
 
   // Two conduits exactly bridging from cabinet top (Y = 2.11m) to cable tray underside (Y = 2.77m)
   for (const cx of [subX - .14, subX + .14]) {
@@ -1186,7 +1332,7 @@ function buildFactoryWalls(g, M) {
   // 7. Facility Identification Signage
   // Cleanly centered in the open wall bay between column X = 0.0 and column X = 2.25 (at X = 1.125m, Y = 3.45m)
   // Perfectly unobstructed by columns, crane girders, cable tray, or floodlights!
-  tag(g, [2.00, .46], [1.125, 3.45, -6.34], 'TRUSTVISION INDUSTRIAL SYSTEMS', 'POSTE DE CONTRÔLE QUALITÉ & TRI LIGNE 04', { width: 920, accent: '#f2b05f' });
+  tag(g, [2.00, .46], [1.125, 3.45, -6.34], 'TRUSTVISION INDUSTRIAL SYSTEMS', 'POSTE DE CONTRÔLE QUALITÉ & TRI AUTOMATISÉ', { width: 920, accent: '#f2b05f' });
 }
 
 export function createCell(scene, kit) {
@@ -1229,20 +1375,22 @@ export function createCell(scene, kit) {
   plateGeo.addGroup(0, upper.start, 0);
   plateGeo.addGroup(upper.start, upper.count, 1);
   plateGeo.addGroup(upper.start + upper.count, pos.count - upper.start - upper.count, 0);
-  const plateMats = Object.fromEntries(Object.entries(kit.steel).map(([code, sets]) => [code, sets.map((set) => {
-    const mat = opticalFill(new T.MeshStandardMaterial({ map: set.map, bumpMap: set.map,
-      bumpScale: code === 'OK' ? .00018 : .00042, roughness: code === 'OK' ? .43 : .53, metalness: .48 }));
-    return [M.rail, mat];
-  })]));
+  const plateMats = new Map();
+  function plateMaterial(plate) {
+    const { map } = kit.steel(plate);
+    if (!plateMats.has(map)) {
+      const plain = plate.code === 'OK';
+      plateMats.set(map, [M.rail, opticalFill(new T.MeshStandardMaterial({ map, bumpMap: map,
+        bumpScale: plain ? .00018 : .00042, roughness: plain ? .43 : .53, metalness: .48 }))]);
+    }
+    return plateMats.get(map);
+  }
 
   function rebuildBlanks(machine) {
     for (const part of blanks.values()) live.remove(part);
     blanks.clear();
     machine.plates.forEach((p) => {
-      const sets = plateMats[p.code];
-      const mat = sets ? sets[(p.id - 1) % sets.length] : plateMats['OK'][0];
-      const part = mesh(live, plateGeo, mat, [p.x, p.y, p.z], true);
-      blanks.set(p.id, part);
+      blanks.set(p.id, mesh(live, plateGeo, plateMaterial(p), [p.x, p.y, p.z], true));
     });
   }
 
@@ -1256,9 +1404,8 @@ export function createCell(scene, kit) {
     for (const p of machine.plates) {
       const part = blanks.get(p.id);
       if (!part) continue;
-      const sets = plateMats[p.code];
-      const sameSurface = sets ? sets[(p.id - 1) % sets.length] : plateMats['OK'][0];
-      if (part.material !== sameSurface) part.material = sameSurface;
+      const material = plateMaterial(p);
+      if (part.material !== material) part.material = material;
       const f = p.state === 'stock' || p.state === 'settled' ? 1 : a;
       part.position.set(lerp(p.prev.x, p.x, f), lerp(p.prev.y, p.y, f), lerp(p.prev.z, p.z, f));
       const angle = lerp(p.prev.angle, p.angle, f);
@@ -1290,7 +1437,7 @@ export function factoryLighting(scene, renderer) {
   main.position.set(-4.7, 7.7, -2.4);
   main.target.position.set(0, .35, .45);
   main.castShadow = true;
-  main.shadow.mapSize.set(1536, 1536);
+  main.shadow.mapSize.set(2560, 2560);
   Object.assign(main.shadow.camera, { left: -5.9, right: 5.9, top: 5.65, bottom: -5.65, near: .5, far: 18 });
   main.shadow.camera.updateProjectionMatrix();
   main.shadow.bias = -.00048;

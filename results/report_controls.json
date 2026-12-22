@@ -1,0 +1,44 @@
+{
+  "split": "test, seed 42",
+  "gradcam_vs_clip_attention": {
+    "same_image": 0.7663,
+    "shuffled_images": 0.7452,
+    "flat_map": 0.9296,
+    "mean_centred_correlation": -0.2446
+  },
+  "s4_ewc_replay_temperature": {
+    "grid_temperature": 0.609,
+    "test_ece_raw": 0.0765,
+    "test_ece_grid": 0.0444
+  },
+  "line_gate": {
+    "test": {
+      "flagged_ood": 0.0056,
+      "sorted_automatically": 0.7
+    },
+    "inverted": {
+      "flagged_ood": 0.3833,
+      "sorted_automatically": 0.1361
+    },
+    "brightness_0.5": {
+      "flagged_ood": 0.1306,
+      "sorted_automatically": 0.1583
+    },
+    "brightness_1.5": {
+      "flagged_ood": 0.025,
+      "sorted_automatically": 0.3306
+    },
+    "rotated_90": {
+      "flagged_ood": 0.0667,
+      "sorted_automatically": 0.45
+    },
+    "flat_grey": {
+      "flagged_ood": 0.0,
+      "sorted_automatically": 0.2944
+    },
+    "noise_0.35": {
+      "flagged_ood": 1.0,
+      "sorted_automatically": 0.0
+    }
+  }
+}

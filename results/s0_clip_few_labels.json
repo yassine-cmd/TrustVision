@@ -1,0 +1,78 @@
+{
+  "question": "With few labels, do CLIP features beat SimCLR features trained on steel?",
+  "probe": "StandardScaler + LogisticRegression(C=1), as for SimCLR",
+  "budgets": {
+    "1pct": {
+      "num_train_labels": 12,
+      "clip_accuracy": {
+        "42": 0.8194,
+        "123": 0.9222,
+        "999": 0.8417
+      },
+      "clip": {
+        "mean": 0.8611,
+        "ci95": [
+          0.7268,
+          0.9954
+        ]
+      },
+      "simclr_published": {
+        "mean": 0.7324,
+        "ci95": [
+          0.7046,
+          0.7602
+        ]
+      },
+      "paired_gain_simclr_minus_clip": {
+        "mean": -0.1287,
+        "ci95": [
+          -0.241,
+          -0.0164
+        ]
+      },
+      "paired_gain_clip_minus_scratch_200_steps": {
+        "mean": 0.1241,
+        "ci95": [
+          0.035,
+          0.2131
+        ]
+      }
+    },
+    "5pct": {
+      "num_train_labels": 60,
+      "clip_accuracy": {
+        "42": 0.9917,
+        "123": 0.975,
+        "999": 0.9611
+      },
+      "clip": {
+        "mean": 0.9759,
+        "ci95": [
+          0.9379,
+          1.0
+        ]
+      },
+      "simclr_published": {
+        "mean": 0.8806,
+        "ci95": [
+          0.7597,
+          1.0
+        ]
+      },
+      "paired_gain_simclr_minus_clip": {
+        "mean": -0.0954,
+        "ci95": [
+          -0.2362,
+          0.0455
+        ]
+      },
+      "paired_gain_clip_minus_scratch_200_steps": {
+        "mean": 0.0574,
+        "ci95": [
+          -0.0187,
+          0.1335
+        ]
+      }
+    }
+  }
+}

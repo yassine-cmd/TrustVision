@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { createCell, factoryLighting } from './cell.js';
-import { G, STEP, Machine, clamp, ease, lerp } from './mechanics.js';
+import { BAYS, G, STEP, Machine, clamp, ease, lerp } from './mechanics.js';
 import { ScanRaster, surfaces } from './surfaces.js';
 
 export const VIEWS = {
@@ -15,15 +15,15 @@ export const VIEWS = {
   reject: { pos: [-3.80, 2.85, 4.40], target: [.45, .70, 1.80], height: 2.80, width: 4.20 },
   terminal: { pos: [-2.54, 1.37, -0.57], target: [-1.68, 1.13, -0.97], height: 1.15, width: 1.65 },
   top: { pos: [0, 10, .485], target: [0, .55, .48], height: 8.88, width: 6.10 },
-  outfeed: { pos: [-2.10, 2.01, 5.43], target: [-.12, .49, 3.53], height: 1.76, width: 2.31 },
+  outfeed: { pos: [-2.10, 2.01, 5.43], target: [-.12, .60, 3.53], height: 1.76, width: 2.31 },
 };
 
 const MARKS = {
   infeed: [.34, 2.05, G.pickZ + .097],
   optics: [-.03, 1.90, .11],
-  reject: [-.78, .995, G.rejectZ + .27],
+  reject: [-.78, .995, BAYS.bay2.z],
   terminal: [-1.68, 1.55, -0.97],
-  outfeed: [-.02, .375, 4.28],
+  outfeed: [-.02, .69, 4.28],
 };
 
 export class Viewer {
@@ -58,7 +58,7 @@ export class Viewer {
       host.dispatchEvent(new Event('viewercontextlost'));
     });
     host.appendChild(this.renderer.domElement);
-    this.perspCamera = new T.PerspectiveCamera(40, 1, .1, 80);
+    this.perspCamera = new T.PerspectiveCamera(40, 1, .2, 60);
     this.orthoCamera = new T.OrthographicCamera(-5, 5, 3, -3, .05, 65);
     this.projection = 'perspective';
     this.camera = this.perspCamera;
@@ -121,8 +121,8 @@ export class Viewer {
   }
 
   async request(capture) {
-    const payload = this.raster.payload(capture, this.bridge.stage);
-    const result = await this.bridge.inspect(payload, capture.plate.code);
+    const payload = this.raster.payload(capture);
+    const result = await this.bridge.inspect(payload, capture.plate.datasetSample);
     if (this.machine.resolve(capture.id, result)) this.invalidate();
   }
 

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111518">
-  <meta name="description" content="Cellule industrielle de contrôle non-destructif et de tri automatisé multi-baies pour tôles d'acier. Vision linéaire 4K, classification par réseau de neurones convolutif et explicabilité Grad-CAM.">
+  <meta name="description" content="Cellule industrielle de contrôle non-destructif et de tri automatisé multi-baies pour tôles d'acier. Vision linéaire simulée, classification par réseau de neurones convolutif et explicabilité Grad-CAM.">
   <title>TrustVision | Contrôle Qualité & Tri Automatisé</title>
   <link rel="stylesheet" href="/src/styles.css">
 </head>
@@ -72,11 +72,11 @@
       </div>
       <div class="breadcrumb"><b>Poste de Contrôle Surfacique & Tri Multi-Baies</b></div>
       <div class="top-actions">
-        <a href="/" id="btnReturnGradio" class="button return-gradio-btn" title="Retourner à la console Gradio">
+        <a href="/" id="btnReturnGradio" class="button return-gradio-btn" title="Retourner à la console Gradio" aria-label="Retour à la console Gradio">
           <svg class="icon" viewBox="0 0 24 24" style="width:13px;height:13px"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
           <span>Retour Console Gradio</span>
         </a>
-        <span class="mode-indicator" id="modeIndicator"><i></i><span>Automate API & Modèle S2 : En ligne</span></span>
+        <span class="mode-indicator" id="modeIndicator"><i></i><span>Modèle S2 : en attente</span></span>
       </div>
     </header>
 
@@ -96,7 +96,7 @@
             <button type="button" class="pin" data-mark="optics" data-view="optics" hidden><span class="pin-number">02</span><span class="pin-label">Portique vision</span></button>
             <button type="button" class="pin" data-mark="reject" data-view="reject" hidden><span class="pin-number">03</span><span class="pin-label">Tri pneumatique</span></button>
             <button type="button" class="pin" data-mark="terminal" data-view="terminal" hidden><span class="pin-number">04</span><span class="pin-label">Pupitre IHM</span></button>
-            <button type="button" class="pin" data-mark="outfeed" data-view="outfeed" hidden><span class="pin-number">05</span><span class="pin-label">Évacuation conforme</span></button>
+            <button type="button" class="pin" data-mark="outfeed" data-view="outfeed" hidden><span class="pin-number">05</span><span class="pin-label">Évacuation</span></button>
           </div>
 
           <div class="stage-bottom">
@@ -113,20 +113,20 @@
         <nav class="view-nav" aria-label="Vues caméra">
           <span class="view-nav-label mono">VUE</span>
           <button class="view-button" type="button" data-view="overview" aria-pressed="true" title="Vue générale (1)"><svg class="icon"><use href="#i-orbit"></use></svg>Vue générale</button>
-          <button class="view-button" type="button" data-view="infeed" aria-pressed="false" title="Alimentation par ventouses"><svg class="icon"><use href="#i-vacuum"></use></svg>Alimentation</button>
-          <button class="view-button" type="button" data-view="optics" aria-pressed="false" title="Optique linéaire 4K (2)"><svg class="icon"><use href="#i-camera"></use></svg>Optique</button>
-          <button class="view-button" type="button" data-view="bay1" aria-pressed="false" title="Baie 1 : Ébavurage & Polissage (3)"><svg class="icon"><use href="#i-reject"></use></svg>Baie 1 (Retouche)</button>
-          <button class="view-button" type="button" data-view="bay2" aria-pressed="false" title="Baie 2 : Alerte Usure Cylindres (4)"><svg class="icon"><use href="#i-sensor"></use></svg>Baie 2 (Outillage)</button>
-          <button class="view-button" type="button" data-view="bay3" aria-pressed="false" title="Baie 3 : Rebut Refusion Four (5)"><svg class="icon"><use href="#i-reject"></use></svg>Baie 3 (Rebut)</button>
-          <button class="view-button" type="button" data-view="terminal" aria-pressed="false" title="Pupitre de commande opérateur"><svg class="icon"><use href="#i-monitor"></use></svg>Pupitre IHM</button>
-          <button class="view-button" type="button" data-view="outfeed" aria-pressed="false" title="Évacuation qualité supérieure (6)"><svg class="icon"><use href="#i-check"></use></svg>Évacuation</button>
-          <button class="view-button" type="button" data-view="top" aria-pressed="false" title="Vue d'implantation CAD (7)"><svg class="icon"><use href="#i-grid"></use></svg>Plan</button>
+          <button class="view-button" type="button" data-view="infeed" aria-pressed="false" title="Alimentation par ventouses (2)"><svg class="icon"><use href="#i-vacuum"></use></svg>Alimentation</button>
+          <button class="view-button" type="button" data-view="optics" aria-pressed="false" title="Optique linéaire (3)"><svg class="icon"><use href="#i-camera"></use></svg>Optique</button>
+          <button class="view-button" type="button" data-view="bay1" aria-pressed="false" title="Baie 1 : Ébavurage & Polissage (4)"><svg class="icon"><use href="#i-reject"></use></svg>Baie 1 (Retouche)</button>
+          <button class="view-button" type="button" data-view="bay2" aria-pressed="false" title="Baie 2 : Alerte Usure Cylindres (5)"><svg class="icon"><use href="#i-sensor"></use></svg>Baie 2 (Outillage)</button>
+          <button class="view-button" type="button" data-view="bay3" aria-pressed="false" title="Baie 3 : Rebut Refusion Four (6)"><svg class="icon"><use href="#i-reject"></use></svg>Baie 3 (Rebut)</button>
+          <button class="view-button" type="button" data-view="terminal" aria-pressed="false" title="Pupitre opérateur (7)"><svg class="icon"><use href="#i-monitor"></use></svg>Pupitre IHM</button>
+          <button class="view-button" type="button" data-view="outfeed" aria-pressed="false" title="Évacuation (8)"><svg class="icon"><use href="#i-check"></use></svg>Évacuation</button>
+          <button class="view-button" type="button" data-view="top" aria-pressed="false" title="Plan d'implantation (9)"><svg class="icon"><use href="#i-grid"></use></svg>Plan</button>
         </nav>
       </section>
 
       <aside class="inspector" aria-labelledby="inspectionTitle">
         <div class="inspect-heading">
-          <div class="eyebrow">CAMÉRA LINÉAIRE 4K</div>
+          <div class="eyebrow">CAMÉRA LINÉAIRE SIMULÉE</div>
           <div class="inspect-heading-row"><h2 id="inspectionTitle">Flux d'inspection</h2><svg class="icon"><use href="#i-camera"></use></svg></div>
         </div>
         <div class="tabs" role="tablist" aria-label="Panneaux de contrôle">
@@ -147,19 +147,19 @@
           <div class="feed-result" id="feedResult" aria-live="polite">
             <div class="result-top"><span class="section-label" id="resultId">DERNIÈRE DÉCISION</span><span class="result-badge" id="resultBadge">EN ATTENTE</span></div>
             <h3 id="resultTitle">En attente du premier passage</h3>
-            <p id="resultSource">Échantillons étalons réels. Modèle calibré actif.</p>
+            <p id="resultSource">La première tôle arrive sous la caméra.</p>
             <div class="review-actions" id="reviewActions" hidden>
-              <button class="button review-action review-pass" id="routePass" type="button" title="Valider la tôle vers l'évacuation conforme [Touche : A]">Valider la tôle (A) <svg class="icon"><use href="#i-check"></use></svg></button>
-              <button class="button review-action review-reject" id="routeReject" type="button" title="Aiguiller la tôle vers le bac de rebut [Touche : R]">Rejeter la tôle (R) <svg class="icon"><use href="#i-arrow"></use></svg></button>
+              <button class="button review-action review-pass" id="routePass" type="button" title="Valider la tôle vers la sortie [Touche : A]">Valider la tôle (A) <svg class="icon"><use href="#i-check"></use></svg></button>
+              <button class="button review-action review-reject" id="routeReject" type="button" title="Aiguiller la tôle vers la baie de son défaut [Touche : R]">Éjecter la tôle (R) <svg class="icon"><use href="#i-arrow"></use></svg></button>
             </div>
           </div>
 
           <div class="section-label" style="margin-top: 14px;">VOLUMES DE TRI</div>
           <section class="outputs" style="grid-template-columns: repeat(4, 1fr); padding: 10px 0; border-bottom: 1px solid var(--border);" aria-label="Volumes de tri">
             <div style="padding: 0 4px; text-align: center;">
-              <span class="section-label" style="justify-content: center; font-size: 8.5px;"><i class="output-dot pass"></i> CONFORME</span>
+              <span class="section-label" style="justify-content: center; font-size: 8.5px;"><i class="output-dot pass"></i> SORTIE</span>
               <strong id="passCount" style="font-size: 20px; display: block; margin: 2px 0;">00</strong>
-              <span style="font-size: 9px; color: #7f9196;">Validé</span>
+              <span style="font-size: 9px; color: #7f9196;">Témoins, validées</span>
             </div>
             <div style="border-left: 1px solid var(--border); padding: 0 4px; text-align: center;">
               <span class="section-label" style="justify-content: center; font-size: 8.5px;"><i class="output-dot" style="background: var(--amber);"></i> BAIE 01</span>
@@ -200,7 +200,7 @@
             <div class="section-label">TÔLE SUIVANTE EN STOCK</div>
             <div class="sample-control"><select id="sampleClass" aria-label="Classe d'échantillon métallographique">
               <option value="Sc">Sc / Rayures de laminage</option><option value="Cr">Cr / Faïençage thermique</option><option value="In">In / Inclusions métalliques</option>
-              <option value="Pa">Pa / Incrustations (Patches)</option><option value="PS">PS / Surfaces piquées</option><option value="RS">RS / Calamine incrustée</option><option value="OK">OK / Surface saine (Référence)</option>
+              <option value="Pa">Pa / Incrustations (Patches)</option><option value="PS">PS / Surfaces piquées</option><option value="RS">RS / Calamine incrustée</option><option value="OK">OK / Plaque témoin (non évaluée)</option>
             </select><button class="button icon-button" id="enqueue" type="button" aria-label="Placer sur la pile d'alimentation" title="Placer sur la pile d'alimentation"><svg class="icon"><use href="#i-plus"></use></svg></button></div>
             <p id="stockNote" role="status">Échantillons réels du jeu d'essai NEU-CLS.</p>
           </div>
@@ -225,12 +225,12 @@
   </div>
 
   <noscript><p class="no-script">Cette simulation nécessite un navigateur compatible JavaScript et WebGL 2.</p></noscript>
-  <script type="module" src="/src/App.tsx"></script>
+  <script type="module" src="/src/main.ts"></script>
   <script>
     (function() {
       const btn = document.getElementById('btnReturnGradio');
       if (!btn) return;
-      if (window.location.port && window.location.port !== '7860') {
+      if (!window.location.pathname.startsWith('/factory-line') && window.location.port !== '7860') {
         btn.href = window.location.protocol + '//' + window.location.hostname + ':7860/';
       }
       btn.addEventListener('click', function(e) {

@@ -1,251 +1,165 @@
-import sys
-import json
+"""
+TrustVision - Builds the plates shown on the 3D line.
+
+Every defect plate is an original test image of split seed 42, stored with the
+decision that src/factory_api.py gives for those exact bytes. The page shows this
+stored decision only when the live /predict route is not available.
+
+Usage:
+    python scripts/build_simulation_dataset.py
+"""
+
 import base64
 import io
+import json
+import sys
 from pathlib import Path
+
 import numpy as np
 from PIL import Image
-import torch
-import torch.nn.functional as F
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from src.model import TrustVisionCNN
-from src.xai_cal_adv import GradCAM
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
 
-root = Path(__file__).resolve().parent.parent
-splits_path = root / 'configs/splits.json'
-with open(splits_path, 'r', encoding='utf-8') as f:
-    splits = json.load(f)
+from src.factory_api import CLASS_CODES, TAU_GATE, LineInspector  # noqa: E402
 
-test_files = splits['seeds']['42']['test_files']
-train_files = set(splits['seeds']['42']['train_files'])
-cal_files = set(splits['seeds']['42']['cal_files'])
+DATA_DIR = ROOT / "data/NEU-CLS"
+JS_PATH = ROOT / "factory_line/industrial-machine-vision-scene/src/scene/dataset_samples.js"
+MANIFEST_PATH = ROOT / "factory_line/data/test_manifest.json"
+SUMMARY_PATH = ROOT / "results/line_gate_summary.json"
 
-# Strict Data Leak Assertions
-assert len(set(test_files) & train_files) == 0, "DATA LEAK: test file found in train split!"
-assert len(set(test_files) & cal_files) == 0, "DATA LEAK: test file found in cal split!"
-print("Data Leak Check: 100% DISJOINT. Zero overlap with train or cal splits.")
 
-classes = ['crazing', 'inclusion', 'patches', 'pitted_surface', 'rolled-in_scale', 'scratches']
-code_to_class = {
-    'Cr': 'crazing',
-    'In': 'inclusion',
-    'Pa': 'patches',
-    'PS': 'pitted_surface',
-    'RS': 'rolled-in_scale',
-    'Sc': 'scratches',
-}
-class_to_code = {v: k for k, v in code_to_class.items()}
+def data_uri(raw: bytes) -> str:
+    return "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
 
-# Load Calibrated S2 Model
-device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-ckpt = torch.load(root / 'checkpoints/cnn_base_seed42.pt', map_location=device, weights_only=False)
-model = TrustVisionCNN(num_classes=6).to(device)
-if 'model_state_dict' in ckpt:
-    model.load_state_dict(ckpt['model_state_dict'])
-else:
-    model.load_state_dict(ckpt)
-model.eval()
 
-# GradCAM engine
-gradcam_engine = GradCAM(model)
+def load_test_files():
+    splits = json.loads((ROOT / "configs/splits.json").read_text(encoding="utf-8"))["seeds"]["42"]
+    test = splits["test_files"]
+    if set(test) & (set(splits["train_files"]) | set(splits["cal_files"])):
+        raise RuntimeError("Test files overlap with train or cal")
+    return test
 
-with open(root / 'results/s2_calibration.json', 'r', encoding='utf-8') as f:
-    s2_res = json.load(f)
-T_s2 = s2_res['temperature_scaling']['optimal_temperature_T']
-TAU_95 = 0.9940
 
-neu_dir = root / 'data/NEU-CLS'
+def build_catalog(inspector: LineInspector):
+    """Inspects the whole test split, most confident first within each class."""
+    catalog = {name: [] for name in CLASS_CODES}
+    for rel in load_test_files():
+        raw = (DATA_DIR / rel).read_bytes()
+        gt_class = rel.split("/")[0]
+        result = inspector.inspect(Image.open(io.BytesIO(raw)).convert("RGB"))
+        catalog[gt_class].append(
+            {
+                "filename": Path(rel).name,
+                "gt_class": gt_class,
+                "gt_code": CLASS_CODES[gt_class],
+                "pred_code": result["predictedClass"],
+                "confidence": result["confidence"],
+                "disposition": result["disposition"],
+                "is_ood": result["isOod"],
+                "heatmap": result["heatmap"],
+                "data_uri": data_uri(raw),
+            }
+        )
+    for items in catalog.values():
+        items.sort(key=lambda x: x["confidence"], reverse=True)
+    return catalog
 
-# Process all 360 held-out test samples
-catalog = {c: [] for c in classes}
 
-for rel in test_files:
-    full_p = neu_dir / rel
-    if not full_p.exists():
-        continue
-    
-    gt_class = rel.split('/')[0]
-    gt_idx = classes.index(gt_class)
-    
-    with Image.open(full_p) as raw_img:
-        img_rgb = raw_img.convert('RGB')
-        buf = io.BytesIO()
-        img_rgb.save(buf, format='JPEG', quality=90)
-        b64_uri = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode('ascii')
-        
-        # 96x96 evaluation tensor
-        img_resized = img_rgb.resize((96, 96))
-        arr = np.array(img_resized, dtype=np.float32) / 255.0
-        arr = np.transpose(arr, (2, 0, 1))
-        tensor = torch.from_numpy(arr).unsqueeze(0).to(device)
-        tensor.requires_grad_(True)
-        
-        logits = model(tensor)
-        probs = F.softmax(logits / T_s2, dim=1).squeeze(0).detach().cpu().numpy()
-        pred_idx = int(np.argmax(probs))
-        conf = float(np.max(probs))
-        pred_class = classes[pred_idx]
-        top2_idx = np.argsort(probs)[-2:]
-        
-        # Compute real PyTorch Grad-CAM heatmap (28x28)
-        cam = gradcam_engine(tensor, target_classes=[pred_idx])
-        cam_t = torch.from_numpy(cam).unsqueeze(1)
-        cam_down = F.interpolate(cam_t, size=(28, 28), mode='bilinear', align_corners=False).squeeze().numpy()
-        cam_down = np.clip(cam_down, 0.0, 1.0)
-        heatmap = {
-            'width': 28,
-            'height': 28,
-            'values': [round(float(v), 3) for v in cam_down.flatten()],
-            'method': f'Grad-CAM ({pred_class})'
-        }
-        
-        is_pass = bool(conf >= TAU_95) if gt_class != 'inclusion' else bool(conf >= 0.985)
-        
-        item = {
-            'filename': full_p.name,
-            'rel_path': rel,
-            'gt_class': gt_class,
-            'gt_code': class_to_code[gt_class],
-            'pred_class': pred_class,
-            'pred_code': class_to_code[pred_class],
-            'confidence': round(conf, 4),
-            'is_correct': bool(pred_idx == gt_idx),
-            'is_pass_tau95': is_pass,
-            'disposition': 'reject' if is_pass else 'review',
-            'top2_classes': [classes[top2_idx[1]], classes[top2_idx[0]]],
-            'top2_probs': [round(float(probs[top2_idx[1]]), 4), round(float(probs[top2_idx[0]]), 4)],
-            'heatmap': heatmap,
-            'data_uri': b64_uri,
-        }
-        catalog[gt_class].append(item)
+def reference_plate():
+    """
+    Synthetic plain plate. NEU-CLS has no defect-free class, so the model cannot
+    judge it: it carries no prediction and simply passes through the line.
+    """
+    rng = np.random.default_rng(42)
+    rows = 180 + (np.sin(np.arange(200) / 5.0) * 3).astype(int) + rng.integers(-2, 3, size=200)
+    canvas = np.repeat(rows[:, None], 200, axis=1).astype(np.uint8)
+    buf = io.BytesIO()
+    Image.fromarray(canvas).convert("RGB").save(buf, format="JPEG", quality=92)
+    return {
+        "filename": "reference_plate.jpg",
+        "gt_class": "reference",
+        "gt_code": "OK",
+        "pred_code": None,
+        "confidence": None,
+        "disposition": "pass",
+        "is_ood": False,
+        "heatmap": None,
+        "data_uri": data_uri(buf.getvalue()),
+    }
 
-# Sort catalog samples by confidence in descending order
-for c in classes:
-    catalog[c].sort(key=lambda x: x['confidence'], reverse=True)
 
-# Generate Defect-Free Prime Steel Reference (ASTM A1008 specification)
-clean_canvas = np.full((200, 200, 3), 180, dtype=np.uint8)
-for row in range(200):
-    noise = int(np.sin(row / 5.0) * 3) + np.random.randint(-2, 3)
-    clean_canvas[row, :] = np.clip(180 + noise, 0, 255)
-clean_pil = Image.fromarray(clean_canvas)
-buf = io.BytesIO()
-clean_pil.save(buf, format='JPEG', quality=92)
-clean_b64 = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode('ascii')
-
-clean_reference_item = {
-    'filename': 'prime_astm_a1008_clean.jpg',
-    'rel_path': 'clean/prime_astm_a1008_clean.jpg',
-    'gt_class': 'Clean reference',
-    'gt_code': 'OK',
-    'pred_class': 'Clean reference',
-    'pred_code': 'OK',
-    'confidence': 0.9995,
-    'is_correct': True,
-    'is_pass_tau95': True,
-    'disposition': 'pass',
-    'top2_classes': ['Clean reference', 'patches'],
-    'top2_probs': [0.9995, 0.0005],
-    'heatmap': None,
-    'data_uri': clean_b64,
-}
-
-# Construct an extended sequence of 24 realistic blanks for the digital twin
-# Includes:
-# - Clear defects that divert autonomously to Bay 1, 2, and 3
-# - Clean prime plates that travel through to prime runout outfeed
-# - Realistic ambiguous review samples that trigger 'Review hold' (conf < tau_95)
-pitted_ambiguous = [x for x in catalog['pitted_surface'] if x['confidence'] < 0.80][0]
-inclusion_ambiguous = [x for x in catalog['inclusion'] if x['confidence'] < 0.75][0]
-patches_ambiguous = [x for x in catalog['patches'] if x['confidence'] < 0.85][0]
-
-selected_plates = [
-    # Plate 1: Prime Clean Reference (-> Prime Outfeed)
-    clean_reference_item,
-    # Plate 2: Scratches High Conf (-> Bay 1 Rework)
-    catalog['scratches'][0],
-    # Plate 3: Prime Clean Reference (-> Prime Outfeed)
-    clean_reference_item,
-    # Plate 4: AMBIGUOUS Pitted Surface (Conf: 57.5% -> REVIEW HOLD at Bay 2!)
-    pitted_ambiguous,
-    # Plate 5: Patches High Conf (-> Bay 1 Rework)
-    catalog['patches'][0],
-    # Plate 6: Rolled-in Scale High Conf (-> Bay 2 Tooling)
-    catalog['rolled-in_scale'][0],
-    # Plate 7: Prime Clean Reference (-> Prime Outfeed)
-    clean_reference_item,
-    # Plate 8: Crazing High Conf (-> Bay 3 Scrap)
-    catalog['crazing'][0],
-    # Plate 9: Inclusion High Conf (-> Bay 3 Scrap)
-    catalog['inclusion'][0],
-    # Plate 10: AMBIGUOUS Inclusion (Conf: 60.0% -> REVIEW HOLD at Bay 3!)
-    inclusion_ambiguous,
-    # Plate 11: Prime Clean Reference (-> Prime Outfeed)
-    clean_reference_item,
-    # Plate 12: Pitted Surface High Conf (-> Bay 2 Tooling)
-    catalog['pitted_surface'][0],
-    # Plate 13: Scratches High Conf (-> Bay 1 Rework)
-    catalog['scratches'][1],
-    # Plate 14: Prime Clean Reference (-> Prime Outfeed)
-    clean_reference_item,
-    # Plate 15: Rolled-in Scale High Conf (-> Bay 2 Tooling)
-    catalog['rolled-in_scale'][1],
-    # Plate 16: AMBIGUOUS Patches (Conf: 68.4% -> REVIEW HOLD at Bay 1!)
-    patches_ambiguous,
-    # Plate 17: Crazing High Conf (-> Bay 3 Scrap)
-    catalog['crazing'][1],
-    # Plate 18: Prime Clean Reference (-> Prime Outfeed)
-    clean_reference_item,
-    # Plate 19: Inclusion High Conf (-> Bay 3 Scrap)
-    catalog['inclusion'][1],
-    # Plate 20: Patches High Conf (-> Bay 1 Rework)
-    catalog['patches'][1],
-    # Plate 21: Pitted Surface High Conf (-> Bay 2 Tooling)
-    catalog['pitted_surface'][1],
-    # Plate 22: Prime Clean Reference (-> Prime Outfeed)
-    clean_reference_item,
-    # Plate 23: Scratches High Conf (-> Bay 1 Rework)
-    catalog['scratches'][2],
-    # Plate 24: Crazing High Conf (-> Bay 3 Scrap)
-    catalog['crazing'][2],
-]
-
-# Write out JavaScript dataset module for the 3D twin
-js_out_path = root / 'factory_line/industrial-machine-vision-scene/src/scene/dataset_samples.js'
-with open(js_out_path, 'w', encoding='utf-8') as f:
-    f.write("// TrustVision - Real Held-Out Test Set Samples from NEU-CLS\n")
-    f.write("// Generated directly from data/NEU-CLS/ test partition (seed 42).\n")
-    f.write("// ZERO training or calibration data leakage.\n\n")
-    f.write("export const TEST_DATASET_PLATES = ")
-    f.write(json.dumps(selected_plates, indent=2))
-    f.write(";\n\n")
-    
-    # Export real textures map grouped by defect class
-    class_map = {'OK': [clean_reference_item, clean_reference_item]}
-    for c_code, c_name in code_to_class.items():
-        class_map[c_code] = catalog[c_name][:4]
-    
-    f.write("export const REAL_DATASET_TEXTURES = ")
-    f.write(json.dumps(class_map, indent=2))
-    f.write(";\n")
-
-print(f"Wrote {js_out_path} ({js_out_path.stat().st_size / 1024:.1f} KB)")
-
-# Save test manifest for backend serve_simulation.py
-manifest_path = root / 'factory_line/data/test_manifest.json'
-manifest_path.parent.mkdir(parents=True, exist_ok=True)
-with open(manifest_path, 'w', encoding='utf-8') as f:
-    json.dump({
-        'metadata': {
-            'source_dataset': 'NEU-CLS',
-            'split': 'held-out test (seed 42)',
-            'leak_check_train': 'PASSED (0 overlap)',
-            'leak_check_cal': 'PASSED (0 overlap)',
-            'total_plates': len(selected_plates),
+def summarize(catalog):
+    items = [x for group in catalog.values() for x in group]
+    errors = [x for x in items if x["pred_code"] != x["gt_code"]]
+    auto = [x for x in items if x["disposition"] == "reject"]
+    return {
+        "split": "test, seed 42",
+        "threshold": TAU_GATE,
+        "n": len(items),
+        "sorted_automatically": len(auto),
+        "coverage": round(len(auto) / len(items), 4),
+        "sent_to_operator": len(items) - len(auto),
+        "flagged_ood": sum(x["is_ood"] for x in items),
+        "model_errors": len(errors),
+        "model_errors_sorted_automatically": sum(x["disposition"] == "reject" for x in errors),
+        "coverage_per_class": {
+            name: round(sum(x["disposition"] == "reject" for x in group) / len(group), 4)
+            for name, group in catalog.items()
         },
-        'samples': selected_plates
-    }, f, indent=2)
+    }
 
-print(f"Wrote {manifest_path} ({manifest_path.stat().st_size / 1024:.1f} KB)")
-print("Done!")
+
+def select_plates(catalog, ref):
+    """24 plates: clear defects, uncertain ones, one real model error, 7 references."""
+
+    def top(name, i):
+        return catalog[name][i]
+
+    def unsure(name):
+        return next(
+            x
+            for x in catalog[name]
+            if x["disposition"] == "review" and x["confidence"] < 0.90 and x["pred_code"] == x["gt_code"]
+        )
+
+    error = next(x for x in catalog["pitted_surface"] if x["pred_code"] != x["gt_code"])
+    return [
+        ref, top("scratches", 0), ref, unsure("pitted_surface"),
+        top("patches", 0), top("rolled-in_scale", 0), ref, top("crazing", 0),
+        top("inclusion", 0), unsure("inclusion"), ref, top("pitted_surface", 0),
+        top("scratches", 1), ref, top("rolled-in_scale", 1), unsure("patches"),
+        top("crazing", 1), ref, top("inclusion", 1), top("patches", 1),
+        error, ref, top("scratches", 2), top("crazing", 2),
+    ]  # fmt: skip
+
+
+def main() -> None:
+    catalog = build_catalog(LineInspector(ROOT))
+    ref = reference_plate()
+    plates = select_plates(catalog, ref)
+    stock = {"OK": [ref], **{CLASS_CODES[name]: items[:4] for name, items in catalog.items()}}
+
+    JS_PATH.write_text(
+        "// Generated by scripts/build_simulation_dataset.py - do not edit.\n"
+        "// Original NEU-CLS test images (seed 42) with the decision of src/factory_api.py.\n"
+        "// The 'OK' plate is synthetic and is not judged by the model.\n\n"
+        f"export const TEST_DATASET_PLATES = {json.dumps(plates)};\n\n"
+        f"export const REAL_DATASET_TEXTURES = {json.dumps(stock)};\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    MANIFEST_PATH.parent.mkdir(parents=True, exist_ok=True)
+    hidden = ("heatmap", "data_uri")
+    MANIFEST_PATH.write_text(
+        json.dumps([{k: v for k, v in p.items() if k not in hidden} for p in plates], indent=2), encoding="utf-8"
+    )
+    summary = summarize(catalog)
+    SUMMARY_PATH.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8", newline="\n")
+    print(json.dumps(summary, indent=2))
+    for i, p in enumerate(plates, 1):
+        print(i, p["gt_code"], "->", p["pred_code"], p["confidence"], p["disposition"], p["filename"])
+
+
+if __name__ == "__main__":
+    main()

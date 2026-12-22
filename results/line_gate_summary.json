@@ -1,0 +1,19 @@
+{
+  "split": "test, seed 42",
+  "threshold": 0.994,
+  "n": 360,
+  "sorted_automatically": 253,
+  "coverage": 0.7028,
+  "sent_to_operator": 107,
+  "flagged_ood": 2,
+  "model_errors": 7,
+  "model_errors_sorted_automatically": 0,
+  "coverage_per_class": {
+    "crazing": 0.9,
+    "inclusion": 0.0,
+    "patches": 0.9333,
+    "pitted_surface": 0.5333,
+    "rolled-in_scale": 0.9833,
+    "scratches": 0.8667
+  }
+}

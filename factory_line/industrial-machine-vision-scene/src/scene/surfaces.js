@@ -1,6 +1,6 @@
 import * as T from 'three';
-import { CLASSES, G, clamp } from './mechanics.js';
-import { REAL_DATASET_TEXTURES } from './dataset_samples.js';
+import { G, clamp } from './mechanics.js';
+import { REAL_DATASET_TEXTURES, TEST_DATASET_PLATES } from './dataset_samples.js';
 
 function makeCanvas(w, h = w) {
   if (typeof document === 'undefined') {
@@ -43,88 +43,30 @@ function grain(ctx, w, h, base, seed, brush = 0, strength = 1, cool = 1) {
   ctx.putImageData(img, 0, 0);
 }
 
-function sample(code, seed) {
-  return texture((ctx, n) => {
-    const r = random(seed);
-    grain(ctx, n, n, 138, seed, 14, .95);
-    for (let i = 0; i < 160; i++) {
-      const x = r() * n, y = r() * n;
-      ctx.fillStyle = i % 2 ? '#cbd4d830' : '#26313820';
-      ctx.fillRect(x, y, .65, 3 + r() * 54);
-    }
-    if (code === 'Sc' || code === 'In') {
-      for (let i = 0; i < (code === 'Sc' ? 20 : 58); i++) {
-        const x = code === 'Sc' ? (i < 13 ? 91 : 158) + (r() - .5) * 58 : 32 + r() * 184;
-        const y = r() * (code === 'Sc' ? 205 : 235), len = code === 'Sc' ? 26 + r() * 153 : 2 + r() * 26;
-        ctx.lineWidth = .45 + r() * (code === 'Sc' ? 1 : 2.8);
-        ctx.strokeStyle = `rgba(30,36,39,${.28 + r() * .47})`;
-        ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + len * .12, y + len); ctx.stroke();
-        if (code === 'Sc') {
-          ctx.lineWidth *= .7; ctx.strokeStyle = '#eaf0eeb5';
-          ctx.beginPath(); ctx.moveTo(x + 1, y); ctx.lineTo(x + 1 + len * .12, y + len); ctx.stroke();
-        }
-      }
-    } else if (code === 'PS' || code === 'Pa' || code === 'RS') {
-      const rough = code !== 'PS';
-      for (let i = 0; i < (rough ? 210 : 142); i++) {
-        const band = i % 3;
-        const x = rough ? 40 + band * 69 + (r() - .5) * 74 : r() * n;
-        const y = rough ? (band === 1 ? 154 : 86) + (r() - .5) * 170 : r() * n;
-        const a = (rough ? 1.0 : .85) + r() * r() * (rough ? 22 : 6);
-        const b = code === 'RS' ? a * (1 + r() * 2.4) : a * (.4 + .8 * r());
-        const g = ctx.createRadialGradient(x - a * .15, y - b * .15, 0, x, y, Math.max(a, b));
-        if (code === 'Pa') g.addColorStop(0, 'rgba(93,62,44,.80)');
-        else g.addColorStop(0, 'rgba(21,30,35,.87)');
-        g.addColorStop(.68, rough ? '#5140373d' : '#47545a58');
-        g.addColorStop(1, rough ? '#242d3300' : '#d0d4d790');
-        ctx.fillStyle = g;
-        ctx.beginPath(); ctx.ellipse(x, y, a, b, (r() - .5) * .38, 0, Math.PI * 2); ctx.fill();
-      }
-    } else if (code === 'Cr') {
-      for (let i = 0; i < 61; i++) {
-        let x = 12 + r() * 225, y = 18 + r() * 206;
-        const sign = r() > .5 ? 1 : -1;
-        ctx.lineWidth = .6 + r() * 1.1;
-        ctx.strokeStyle = '#1d2a31a8';
-        ctx.beginPath(); ctx.moveTo(x, y);
-        for (let j = 0; j < 4; j++) { x += (r() - .44) * 13; y += sign * (2 + r() * 10); ctx.lineTo(x, y); }
-        ctx.stroke();
-      }
-    }
-  });
+function sampleSurface(sample) {
+  const [canvas, ctx] = makeCanvas(200, 200);
+  const map = new T.CanvasTexture(canvas);
+  map.colorSpace = T.SRGBColorSpace;
+  map.anisotropy = 4;
+  const signal = new Uint8Array(200 * 200);
+  const img = new Image();
+  img.onload = () => {
+    ctx.drawImage(img, 0, 0, 200, 200);
+    signal.set(readSurface(canvas));
+    map.needsUpdate = true;
+  };
+  img.src = sample.data_uri;
+  return { map, signal };
 }
 
 export function surfaces() {
-  const steel = {};
-  Object.keys(CLASSES).forEach((code, i) => {
-    const realSamples = REAL_DATASET_TEXTURES?.[code];
-    if (realSamples && realSamples.length > 0 && typeof document !== 'undefined') {
-      steel[code] = realSamples.map((sample) => {
-        const [canvas, ctx] = makeCanvas(200, 200);
-        const tex = new T.CanvasTexture(canvas);
-        tex.colorSpace = T.SRGBColorSpace;
-        tex.anisotropy = 4;
-        const signal = new Uint8Array(200 * 200);
-
-        if (typeof Image !== 'undefined') {
-          const img = new Image();
-          img.onload = () => {
-            if (ctx) {
-              ctx.drawImage(img, 0, 0, 200, 200);
-              tex.needsUpdate = true;
-              const raw = readSurface(canvas);
-              for (let j = 0; j < raw.length; j++) signal[j] = raw[j];
-            }
-          };
-          img.src = sample.data_uri;
-        }
-        return { map: tex, signal, canvas, sample };
-      });
-    } else {
-      const maps = [0, 1].map((variant) => sample(code, 437 + i * 827 + variant * 1171));
-      steel[code] = maps.map((map) => ({ map, signal: readSurface(map.image) }));
-    }
-  });
+  // One surface per image file, so the plate, the camera feed, the decision and
+  // the heatmap always refer to the same image.
+  const byFile = new Map();
+  for (const item of [...TEST_DATASET_PLATES, ...Object.values(REAL_DATASET_TEXTURES).flat()]) {
+    if (!byFile.has(item.filename)) byFile.set(item.filename, sampleSurface(item));
+  }
+  const steel = (plate) => byFile.get(plate.datasetSample.filename);
   const belt = texture((ctx, w, h) => {
     grain(ctx, w, h, 43, 174, 11, .54);
     ctx.fillStyle = '#99a5a235';
@@ -179,8 +121,7 @@ export class ScanRaster {
     }
     const end = Math.min(N, Math.floor(cap.f * N));
     if (end <= this.rows || !this.ctx) return;
-    const sets = this.steel[cap.plate.code] || [];
-    const entry = sets[(cap.plate.id - 1) % sets.length] || sets[0];
+    const entry = this.steel(cap.plate);
     const dim = entry?.map?.image?.width || 200;
     const raw = entry?.signal;
     const d = this.img.data;
@@ -202,21 +143,13 @@ export class ScanRaster {
     this.rows = end;
   }
 
-  payload(cap, stage) {
+  payload(cap) {
     this.sample(cap);
     const [snapCanvas, snapCtx] = makeCanvas(N, N);
     if (snapCtx && this.canvas) snapCtx.drawImage(this.canvas, 0, 0);
     cap.canvas = snapCanvas;
-    if (cap.plate) cap.plate.canvas = snapCanvas;
-    const sample = cap.plate.datasetSample;
-    return {
-      version: 1, captureId: cap.id, plateId: cap.plate.id, stage,
-      code: cap.plate.code,
-      encoding: 'gray-rgb8-png',
-      imageDataUrl: sample?.data_uri || (this.canvas?.toDataURL ? this.canvas.toDataURL('image/png') : ''),
-      datasetSample: sample,
-      width: N, height: N, domain: 'neu-cls-test',
-      encoderCount: cap.encoder, lineCount: cap.lines, beltSpeedMps: cap.speed,
-    };
+    cap.plate.canvas = snapCanvas;
+    // The true label stays in the browser: the model only receives the image.
+    return { captureId: cap.id, imageDataUrl: cap.plate.datasetSample.data_uri };
   }
 }

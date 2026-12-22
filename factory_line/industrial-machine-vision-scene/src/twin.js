@@ -1,7 +1,6 @@
-import { ModelBridge } from './bridge.js';
-import { CLASSES, G, LINE_PITCH } from './scene/mechanics.js';
+import { ModelBridge, TAU_GATE } from './bridge.js';
+import { BAYS, CLASSES, G, LINE_PITCH } from './scene/mechanics.js';
 import { Viewer } from './scene/viewer.js';
-import { TEST_DATASET_PLATES } from './scene/dataset_samples.js';
 
 const $ = (id) => document.getElementById(id);
 const digits = (value, n = 2) => String(value).padStart(n, '0');
@@ -10,7 +9,7 @@ const buttons = Array.from(document.querySelectorAll('.view-button'));
 const viewCopy = {
   overview: ['Contrôle surfacique', 'Convoyage de tôles et vision industrielle', 'VUE GÉNÉRALE'],
   infeed: ['Alimentation par ventouses', 'Portique bi-axe et chaînes porte-câbles articulées', 'ALIMENTATION'],
-  optics: ['Optique linéaire', 'Capteur 4K, axe optique vertical et éclairage rasant sombre', 'OPTIQUE'],
+  optics: ['Optique linéaire', 'Caméra linéaire simulée, axe vertical et éclairage rasant sombre', 'OPTIQUE'],
   sensors: ['Détection & codeur', 'Barrage photoélectrique et roue codeuse d\'incrément', 'CAPTEURS'],
   reject: ['Tri pneumatique', 'Arrêt indexé, vérin guidé et aiguillage par gravité', 'TRI'],
   bay1: ['Baie 1 : Ébavurage & Polissage', 'Poste d\'éjection pour rayures et incrustations', 'BAIE 1 : RETOUCHE'],
@@ -18,27 +17,39 @@ const viewCopy = {
   bay3: ['Baie 3 : Rebut Refusion Four', 'Poste d\'éjection pour faïençage et inclusions', 'BAIE 3 : REBUT'],
   terminal: ['Pupitre opérateur', 'Poste de supervision avec télémétrie en direct et Grad-CAM', 'PUPITRE'],
   top: ['Vue d\'implantation', 'Plan d\'ensemble du convoyeur et des voies de sortie', 'PLAN'],
-  outfeed: ['Évacuation conforme', 'Train de rouleaux libres et zone de réception', 'SORTIE'],
+  outfeed: ['Évacuation', 'Train de rouleaux libres et zone de réception', 'SORTIE'],
 };
 
-const DEFECT_NAMES_FR = {
-  'crazing': 'Faïençage thermique',
-  'inclusion': 'Inclusion métallique',
-  'inclusions': 'Inclusions métalliques',
-  'patches': 'Incrustations (Patches)',
-  'pitted_surface': 'Surfaces piquées',
-  'rolled-in_scale': 'Calamine incrustée',
-  'scratches': 'Rayures de laminage',
-  'clean reference': 'Surface saine',
-  'Clean reference': 'Surface saine',
-  'OK': 'Surface saine (Conforme)',
-  'Cr': 'Faïençage thermique',
-  'In': 'Inclusions métalliques',
-  'Pa': 'Incrustations (Patches)',
-  'PS': 'Surfaces piquées',
-  'RS': 'Calamine incrustée',
-  'Sc': 'Rayures de laminage',
-};
+const tauText = `${(TAU_GATE * 100).toFixed(2)}%`;
+
+function describe(result) {
+  if (result.source === 'reference') return 'Plaque témoin, non évaluée';
+  if (result.source === 'error') return 'Modèle indisponible';
+  if (result.isOod) return 'Image hors distribution';
+  return CLASSES[result.predictedClass] ?? 'Classe inconnue';
+}
+
+function reviewReason(result) {
+  if (result.source === 'error') return result.message;
+  if (result.isOod) return 'Image hors distribution';
+  return `Confiance ${(result.confidence * 100).toFixed(2)}% < seuil ${tauText}`;
+}
+
+function details(result, plate) {
+  if (result.source === 'reference') return 'Plaque unie générée : NEU-CLS ne contient pas d\'acier sain';
+  if (result.source === 'error') return result.message;
+  const parts = [result.source === 'http' ? 'Modèle S2' : 'Résultat pré-calculé', `confiance ${(result.confidence * 100).toFixed(2)}%`];
+  if (result.latency !== null) parts.push(`${Math.round(result.latency)} ms`);
+  parts.push(result.predictedClass === plate.code ? 'étiquette identique' : `étiquette réelle : ${CLASSES[plate.code]}`);
+  return parts.join(' · ');
+}
+
+// What happened to the plate, including the operator's choice after a review.
+function outcome(plate) {
+  if (plate.route === 'review') return ['review', 'CONTRÔLE'];
+  if (plate.route === 'pass') return ['pass', plate.result.source === 'reference' ? 'TÉMOIN' : 'VALIDÉE'];
+  return ['reject', `BAIE ${plate.targetBay.slice(-1)}`];
+}
 
 const text = (id, value) => { const el = $(id); if (el && el.textContent !== value) el.textContent = value; };
 
@@ -139,9 +150,9 @@ function paintHmiScreen(viewer) {
   ctx.fillStyle = rev ? '#ffd166' : '#64e3a1';
   ctx.beginPath(); ctx.arc(14, 14, 4.5, 0, Math.PI * 2); ctx.fill();
   ctx.fillStyle = '#9fb6b0'; ctx.font = 'bold 12px monospace'; ctx.textAlign = 'left';
-  ctx.fillText(rev ? `ARRÊT CONTRÔLE OPÉRATEUR | TÔLE #${digits(rev.id, 3)}` : 'POSTE 04 | CAM-01 (SCAN LINÉAIRE 4096px)', 26, 18);
+  ctx.fillText(rev ? `ARRÊT CONTRÔLE OPÉRATEUR | TÔLE #${digits(rev.id, 3)}` : 'CAM-01 (SCAN LINÉAIRE SIMULÉ)', 26, 18);
   ctx.textAlign = 'right'; ctx.fillStyle = '#7a9690';
-  ctx.fillText('Réseau Conv S2 · Seuil τ95 = 85.0%', w - 14, 18);
+  ctx.fillText(`Réseau Conv S2 · Seuil τ95 = ${tauText}`, w - 14, 18);
   ctx.textAlign = 'left';
 
   // 3. Camera Frame ROI (X: 42, Y: 38, W: 300, H: 300)
@@ -233,13 +244,9 @@ function paintHmiScreen(viewer) {
   if (!res) {
     ctx.fillStyle = '#7a9690';
     ctx.fillText(cap ? 'Analyse...' : 'En attente', tx + 12, ty + 42);
-  } else if (res.predictedClass === 'OK') {
-    ctx.fillStyle = '#52e396';
-    ctx.fillText('SURFACE CONFORME', tx + 12, ty + 42);
   } else {
-    ctx.fillStyle = '#ff6b64';
-    const rawName = res.predictedClassName || CLASSES[res.predictedClass] || 'DÉFAUT';
-    ctx.fillText((DEFECT_NAMES_FR[res.predictedClass] || DEFECT_NAMES_FR[rawName] || rawName).toUpperCase(), tx + 12, ty + 42);
+    ctx.fillStyle = isPass ? '#52e396' : '#ff6b64';
+    ctx.fillText(describe(res).toUpperCase(), tx + 12, ty + 42, tw - 24);
   }
 
   const targetId = rev ? rev.id : (cap ? cap.plate.id : null);
@@ -254,31 +261,32 @@ function paintHmiScreen(viewer) {
   ctx.fillText('INDICE DE CONFIANCE CALIBRÉ', tx + 12, ty + 84);
 
   const conf = res?.confidence ?? 0;
-  ctx.fillStyle = conf >= .85 ? '#52e396' : '#ffd166';
+  const judged = Boolean(res) && res.confidence !== null;
+  ctx.fillStyle = conf >= TAU_GATE ? '#52e396' : '#ffd166';
   ctx.font = 'bold 18px monospace';
-  ctx.fillText(res?.confidence !== null && res ? `${(conf * 100).toFixed(2)}%` : '--.--%', tx + 12, ty + 106);
+  ctx.fillText(judged ? `${(conf * 100).toFixed(2)}%` : '--.--%', tx + 12, ty + 106);
 
   // Meter bar
   ctx.fillStyle = '#1c292f'; ctx.fillRect(tx + 12, ty + 114, tw - 24, 6);
-  ctx.fillStyle = conf >= .85 ? '#52e396' : '#ffd166';
+  ctx.fillStyle = conf >= TAU_GATE ? '#52e396' : '#ffd166';
   ctx.fillRect(tx + 12, ty + 114, Math.max(0, Math.min(tw - 24, (tw - 24) * conf)), 6);
   ctx.fillStyle = '#5d7872'; ctx.font = '9px monospace';
-  ctx.fillText('Tri automatique : τ95=85.00%', tx + 12, ty + 132);
+  ctx.fillText(`Tri automatique à partir de ${tauText}`, tx + 12, ty + 132);
 
   // Telemetry: Inference Latency
   ctx.fillStyle = '#83a09a'; ctx.font = 'bold 10px monospace';
   ctx.fillText('LATENCE D\'INFÉRENCE', tx + 12, ty + 152);
-  const lat = res?.latency || res?.latencyMs || (cap ? 18.4 : 0);
+  const lat = res?.latency ?? null;
   ctx.fillStyle = '#e5ece9'; ctx.font = 'bold 14px monospace';
-  ctx.fillText(res ? `${Math.round(lat)} ms` : '-- ms', tx + 12, ty + 172);
-  ctx.fillStyle = '#52e396'; ctx.font = '9px monospace';
-  ctx.fillText('✓ Temps réel < 500ms', tx + 78, ty + 172);
+  ctx.fillText(lat === null ? '-- ms' : `${Math.round(lat)} ms`, tx + 12, ty + 172);
+  ctx.fillStyle = lat === null ? '#ffd166' : '#52e396'; ctx.font = '9px monospace';
+  if (judged) ctx.fillText(lat === null ? 'Résultat pré-calculé' : 'Mesurée sur le serveur', tx + 78, ty + 172);
 
   // Telemetry: Defect Attribution
   ctx.fillStyle = '#83a09a'; ctx.font = 'bold 10px monospace';
   ctx.fillText('CARTE D\'ATTRIBUTION (XAI)', tx + 12, ty + 194);
   ctx.fillStyle = '#ffd166'; ctx.font = '11px monospace';
-  ctx.fillText(res?.heatmap?.method ? 'Grad-CAM (Conv4)' : (res?.predictedClass === 'OK' ? 'Homogène (Sans défaut)' : 'Grad-CAM (Conv4)'), tx + 12, ty + 210);
+  ctx.fillText(res?.heatmap?.method ?? 'Aucune', tx + 12, ty + 210);
 
   // Routing Annunciator Banner
   const by = ty + 224, bw = tw - 24, bh = 54;
@@ -288,7 +296,7 @@ function paintHmiScreen(viewer) {
     ctx.fillStyle = '#ffd166'; ctx.font = 'bold 12px monospace';
     ctx.fillText('■ VALIDATION OPÉRATEUR', tx + 20, by + 22);
     ctx.fillStyle = '#dfd3a6'; ctx.font = '10px monospace';
-    ctx.fillText('Action requise : [A] Conforme / [R] Rebut', tx + 20, by + 40);
+    ctx.fillText('Action requise : [A] Valider / [R] Éjecter', tx + 20, by + 40);
   } else if (!res) {
     ctx.fillStyle = '#1a2428'; ctx.fillRect(tx + 12, by, bw, bh);
     ctx.strokeStyle = '#28383f'; ctx.strokeRect(tx + 12, by, bw, bh);
@@ -298,16 +306,16 @@ function paintHmiScreen(viewer) {
     ctx.fillStyle = '#122c21'; ctx.fillRect(tx + 12, by, bw, bh);
     ctx.strokeStyle = '#2d6d4f'; ctx.strokeRect(tx + 12, by, bw, bh);
     ctx.fillStyle = '#52e396'; ctx.font = 'bold 12px monospace';
-    ctx.fillText('● CONFORME (VALIDÉ)', tx + 20, by + 22);
+    ctx.fillText(res.source === 'reference' ? '● PLAQUE TÉMOIN' : '● VALIDÉE', tx + 20, by + 22);
     ctx.fillStyle = '#a6dfc4'; ctx.font = '10px monospace';
-    ctx.fillText('Aiguillage : Voie A (Emballage)', tx + 20, by + 40);
+    ctx.fillText('Évacuation en bout de ligne', tx + 20, by + 40);
   } else if (isReject) {
     ctx.fillStyle = '#2f1515'; ctx.fillRect(tx + 12, by, bw, bh);
     ctx.strokeStyle = '#7c2f2f'; ctx.strokeRect(tx + 12, by, bw, bh);
     ctx.fillStyle = '#ff6b64'; ctx.font = 'bold 12px monospace';
-    ctx.fillText('▲ REBUT (DÉFAUT)', tx + 20, by + 22);
+    ctx.fillText(`▲ DÉFAUT : BAIE ${targetPlate.targetBay?.slice(-1) ?? 3}`, tx + 20, by + 22);
     ctx.fillStyle = '#dfa6a6'; ctx.font = '10px monospace';
-    ctx.fillText('Éjection pneumatique vers goulotte', tx + 20, by + 40);
+    ctx.fillText(BAYS[targetPlate.targetBay ?? 'bay3'].name.split(' : ')[1], tx + 20, by + 40);
   }
 
   // 5. Bottom Telemetry Bar
@@ -320,31 +328,14 @@ function paintMonitor(viewer) {
   paintHmiScreen(viewer);
 }
 
-async function readInput(payload, size = 96) {
-  if (![96, 224].includes(size)) throw new Error('Input size must be 96 or 224');
-  const response = await fetch(payload.imageDataUrl);
-  const source = await createImageBitmap(await response.blob());
-  const c = document.createElement('canvas'); c.width = c.height = size;
-  const ctx = c.getContext('2d'); ctx.drawImage(source, 0, 0, size, size); source.close();
-  const mono = ctx.getImageData(0, 0, size, size).data, area = size * size;
-  const out = new Float32Array(3 * area);
-  for (let i = 0; i < area; i++) out[i] = mono[i * 4] / 255;
-  out.copyWithin(area, 0, area); out.copyWithin(area * 2, 0, area);
-  return { data: out, shape: [1, 3, size, size] };
-}
-
 export function mount() {
-  const bridge = new ModelBridge();
-  if (typeof window !== 'undefined' && window.location) {
-    const host = window.location.hostname || '127.0.0.1';
-    const port = window.location.port || '8080';
-    bridge.setEndpoint(`http://${host}:${port}/predict`);
-  }
+  const served = location.protocol.startsWith('http');
+  const bridge = new ModelBridge(served ? `${location.origin}/predict` : '');
   let lastDecisionKey = '', lastLogSignature = '', lastCaptureSignature = '', lastUpdate = -Infinity;
 
   function onView(name) {
     const [title, subtitle, code] = viewCopy[name];
-    text('cellTitle', title); text('viewText', subtitle); text('stageIndex', `CELL 04 / ${code}`);
+    text('cellTitle', title); text('viewText', subtitle); text('stageIndex', code);
     buttons.forEach((btn) => btn.setAttribute('aria-pressed', String(btn.dataset.view === name)));
   }
 
@@ -352,10 +343,9 @@ export function mount() {
     if (!force && performance.now() - lastUpdate < 80) return;
     lastUpdate = performance.now();
     const m = viewer.machine;
-    const ext = bridge.isExternal;
     const cap = m.scan;
     const mode = $('modeIndicator');
-    mode.classList.toggle('external', ext && ['http', 'hook'].includes(m.lastResult?.source));
+    mode.classList.toggle('external', bridge.status === 'live');
     if (mode.lastElementChild.textContent !== bridge.mode) mode.lastElementChild.textContent = bridge.mode;
     text('playStatus', viewer.playing ? 'En service' : 'En pause');
     $('play').setAttribute('aria-label', viewer.playing ? 'Suspendre l\'animation' : 'Reprendre l\'animation');
@@ -373,67 +363,53 @@ export function mount() {
     text('scanFrame', activePlate ? `TÔLE #${digits(activePlate.id, 3)}${m.review ? ' [ARRÊT]' : ''}` : 'AUCUNE TÔLE');
     text('scanProgress', m.review ? `VERROUILLAGE SÉCURITÉ · TÔLE #${digits(m.review.id, 3)}` : (cap ? `${number.format(cap.lines)} LIGNES${cap.plate.result?.heatmap ? ' / XAI' : ''}` : 'ROI 224 × 224'));
     $('scanProgress').title = cap?.plate.result?.heatmap?.method || `Résolution codeur ${(LINE_PITCH * 1000).toFixed(3)} mm / ligne`;
-    const sig = `${viewer.machine.runId}:${m.review ? `rev-${m.review.id}` : (cap ? `${cap.id}/${viewer.raster.rows}/${cap.plate.result?.heatmap?.method || ''}` : 'none')}`;
+    const sig = `${viewer.machine.runId}:${m.review ? `rev-${m.review.id}` : (cap ? `${cap.id}/${viewer.raster.rows}/${cap.plate.result?.source ?? ''}` : 'none')}`;
     if (force || sig !== lastCaptureSignature) {
       lastCaptureSignature = sig;
       paintMonitor(viewer);
     }
 
     text('passCount', digits(m.output.pass.length));
-    text('rejectCount', digits(m.output.reject.length));
+    text('countRework', digits(m.output.rework.length));
+    text('countTooling', digits(m.output.tooling.length));
+    text('rejectCount', digits(m.output.scrap.length));
     text('totalCaptures', digits(m.log.length));
     const hasReview = Boolean(m.review);
     if ($('reviewActions')) $('reviewActions').hidden = !hasReview;
     if ($('routeReject')) {
       $('routeReject').hidden = !hasReview;
-      if (hasReview) $('routeReject').textContent = `Rejeter la tôle #${digits(m.review.id, 3)} (R)`;
+      if (hasReview) $('routeReject').textContent = `Éjecter la tôle #${digits(m.review.id, 3)} (R)`;
     }
     if ($('routePass')) {
       $('routePass').hidden = !hasReview;
       if (hasReview) $('routePass').textContent = `Valider la tôle #${digits(m.review.id, 3)} (A)`;
     }
-    const latest = hasReview
-      ? { plate: m.review.id, captureId: m.review.capture?.id, result: m.review.result, time: m.time }
-      : m.log[0];
-    const decisionKey = hasReview
-      ? `rev:${m.review.id}:${m.review.result?.disposition || 'rev'}`
-      : (latest ? `log:${latest.plate}:${latest.result?.disposition || 'none'}` : 'empty');
+    const latest = m.review ?? m.log[0]?.item;
+    const decisionKey = latest ? `${m.runId}:${latest.id}:${latest.route}:${hasReview}` : 'empty';
     if (force || decisionKey !== lastDecisionKey) {
       lastDecisionKey = decisionKey;
-      const result = latest?.result;
-      const badgeMap = { pass: 'CONFORME', reject: 'REBUT', review: 'CONTRÔLE' };
-      text('resultId', latest ? `DÉCISION / #${digits(latest.plate, 3)}${hasReview ? ' · CONTRÔLE REQUIS' : ''}` : 'DERNIÈRE DÉCISION');
-      text('resultBadge', hasReview ? 'CONTRÔLE' : (result ? (badgeMap[result.disposition] || result.disposition.toUpperCase()) : 'EN ATTENTE'));
-      $('resultBadge').className = `result-badge ${hasReview ? 'review' : (result?.disposition || '')}`;
-      text('resultTitle', hasReview ? `Tôle #${digits(m.review.id, 3)} : Validation Opérateur Requise` : (!result ? 'En attente du premier passage' : result.source === 'error' ? 'Modèle indisponible' : result.description));
-      if (hasReview) {
-        const confStr = result?.confidence !== undefined && result.confidence !== null ? `${(result.confidence * 100).toFixed(1)}%` : '--';
-        text('resultSource', `Confiance calibrée ${confStr} < seuil 85.0% · Appuyer sur A (Conforme) ou R (Rebut)`);
-      } else if (!result) text('resultSource', 'En attente · Prêt pour l\'inspection');
-      else if (result.source === 'scripted') text('resultSource', 'Échantillon étalon');
-      else if (result.source === 'error') text('resultSource', 'Erreur modèle');
-      else {
-        let meta = `Modèle S2 Calibré`;
-        if (result.confidence !== null) meta += ` · ${(result.confidence * 100).toFixed(1)}% conf`;
-        if (result.latency) meta += ` · ${Math.round(result.latency)} ms`;
-        text('resultSource', meta);
-      }
+      const [kind, label] = latest ? outcome(latest) : ['', 'EN ATTENTE'];
+      text('resultId', latest ? `DÉCISION / #${digits(latest.id, 3)}` : 'DERNIÈRE DÉCISION');
+      text('resultBadge', label);
+      $('resultBadge').className = `result-badge ${kind}`;
+      text('resultTitle', latest ? describe(latest.result) : 'En attente du premier passage');
+      text('resultSource', !latest ? 'La première tôle arrive sous la caméra.'
+        : hasReview ? `${reviewReason(latest.result)} · Appuyer sur A (valider) ou R (éjecter)` : details(latest.result, latest));
     }
 
-    const logSig = m.log.slice(0, 5).map(e => `${e.plate}:${e.result?.disposition}`).join('|');
+    const logSig = m.log.slice(0, 5).map(({ item }) => `${item.id}:${item.route}`).join('|');
     if (force || logSig !== lastLogSignature) {
       lastLogSignature = logSig;
-      const badgeMap = { pass: 'CONFORME', reject: 'REBUT', review: 'CONTRÔLE' };
       if (m.log.length === 0) {
         const item = document.createElement('li'); item.className = 'empty-event'; item.textContent = 'Les contrôles terminés s\'afficheront ici.';
         $('eventList').replaceChildren(item);
       } else {
-        const rows = m.log.slice(0, 5).map(({ plate, result }) => {
-          const li = document.createElement('li'), id = document.createElement('span'), name = document.createElement('span'), outcome = document.createElement('span');
-          id.className = 'event-num'; id.textContent = `#${digits(plate, 3)}`;
-          name.className = 'event-title'; name.textContent = result.source === 'error' ? 'Modèle indisponible' : result.description;
-          outcome.className = `event-disposition ${result.disposition}`; outcome.textContent = badgeMap[result.disposition] || result.disposition.toUpperCase();
-          li.append(id, name, outcome); return li;
+        const rows = m.log.slice(0, 5).map(({ item }) => {
+          const li = document.createElement('li'), id = document.createElement('span'), name = document.createElement('span'), badge = document.createElement('span'), [kind, label] = outcome(item);
+          id.className = 'event-num'; id.textContent = `#${digits(item.id, 3)}`;
+          name.className = 'event-title'; name.textContent = describe(item.result);
+          badge.className = `event-disposition ${kind}`; badge.textContent = label;
+          li.append(id, name, badge); return li;
         });
         $('eventList').replaceChildren(...rows);
       }
@@ -520,28 +496,9 @@ export function mount() {
     updateFullscreen();
   });
   document.addEventListener('fullscreenchange', updateFullscreen);
-  const dialog = $('connection');
-  if (dialog) {
-    $('connectModel')?.addEventListener('click', () => {
-      $('endpoint').value = bridge.endpoint;
-      $('stageInput').value = bridge.stage;
-      text('connectionError', '');
-      dialog.showModal();
-    });
-    $('closeConnection')?.addEventListener('click', () => dialog.close());
-    $('useDemo')?.addEventListener('click', () => { bridge.demo(); dialog.close(); refresh(); });
-    $('connectForm')?.addEventListener('submit', (e) => {
-      e.preventDefault();
-      try {
-        bridge.setEndpoint($('endpoint').value);
-        bridge.stage = $('stageInput').value;
-        dialog.close(); refresh();
-      } catch (err) { text('connectionError', err.message); }
-    });
-  }
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && stage.classList.contains('expanded')) { stage.classList.remove('expanded'); updateFullscreen(); }
-    if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || dialog?.open || e.target.closest?.('input,select,textarea,[contenteditable]')) return;
+    if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.target.closest?.('input,select,textarea,[contenteditable]')) return;
     if (e.code === 'Space' && !e.target.closest?.('button')) { e.preventDefault(); viewer.togglePlay(); refresh(); }
     if (e.key === '.') viewer.step();
     if (e.key.toLowerCase() === 'p') { viewer.toggleProjection(); updateProjectionUI(); refresh(); }
@@ -549,19 +506,11 @@ export function mount() {
       if (e.key.toLowerCase() === 'r') { viewer.machine.routeToReject(); refresh(); }
       if (e.key.toLowerCase() === 'a') { viewer.machine.routeToPass(); refresh(); }
     }
-    if (/^[1-7]$/.test(e.key)) viewer.changeView(buttons[Number(e.key) - 1].dataset.view);
+    if (/^[1-9]$/.test(e.key)) viewer.changeView(buttons[Number(e.key) - 1].dataset.view);
   });
 
   window.TrustVision = {
     get bridge() { return bridge; },
-    get onInspect() { return bridge.onInspect; },
-    set onInspect(handler) {
-      if (handler !== null && typeof handler !== 'function') throw new TypeError('onInspect must be a function or null');
-      bridge.onInspect = handler; refresh();
-    },
-    setEndpoint(url) { bridge.setEndpoint(url); refresh(); },
-    setStage(stage) { if (!/^S[0-4]$/.test(stage)) throw new Error('Choose S0, S1, S2, S3 or S4'); bridge.stage = stage; },
-    useDemo() { bridge.demo(); refresh(); },
     queueSample(code) { const queued = viewer.machine.queue(code); viewer.invalidate(); return queued; },
     routeToPass() { const ok = viewer.machine.routeToPass(); refresh(); return ok; },
     routeToReject() { const ok = viewer.machine.routeToReject(); refresh(); return ok; },
@@ -574,7 +523,6 @@ export function mount() {
       viewer.invalidate();
     },
     get viewer() { return viewer; },
-    readInput,
     state() {
       const { machine: m } = viewer;
       return { runId: m.runId, time: m.time, speed: m.speed, encoderCount: m.count, phase: m.note, view: viewer.view,
@@ -584,66 +532,3 @@ export function mount() {
     },
   };
 }
-  let reworkCount = 0;
-  let toolingCount = 0;
-  window.addEventListener('load', () => {
-    if (window.TrustVision) {
-      window.TrustVision.onInspect = async (payload) => {
-        // If an external backend endpoint is connected, defer to live PyTorch server
-        if (window.TrustVision.bridge?.endpoint) {
-          try {
-            const resp = await fetch(window.TrustVision.bridge.endpoint, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(payload)
-            });
-            if (resp.ok) return await resp.json();
-          } catch (e) {
-            console.warn('[TrustVision] Backend server offline, falling back to local Selective Risk Gate:', e);
-          }
-        }
-
-        const code = payload.code;
-        const plateId = payload.plateId || 0;
-        const sample = payload.datasetSample || (TEST_DATASET_PLATES ? TEST_DATASET_PLATES[(plateId - 1) % TEST_DATASET_PLATES.length] : null);
-
-        let desc = 'Tôle conforme spécification ASTM A1008 → Évacuation';
-        const elRework = document.getElementById('countRework');
-        const elTooling = document.getElementById('countTooling');
-
-        const disposition = sample ? sample.disposition : (code === 'OK' ? 'pass' : 'reject');
-        const confidence = sample ? sample.confidence : (code === 'OK' ? 0.9995 : 0.9985);
-        const predCode = sample ? sample.pred_code : code;
-        const predClass = sample ? (DEFECT_NAMES_FR[sample.pred_code] || sample.pred_class) : (CLASSES[code] || 'Défaut surfacique');
-        const heatmap = sample?.heatmap || null;
-
-        if (disposition === 'review') {
-          desc = `Arrêt contrôle : Morphologie ambiguë · En attente de l'opérateur`;
-        } else if (predCode === 'OK') {
-          desc = 'Tôle conforme spécification ASTM A1008 → Évacuation';
-        } else if (predCode === 'Sc' || predCode === 'Pa') {
-          reworkCount++;
-          desc = `Baie 1 : Retouche & Ébavurage (${predClass})`;
-          if (elRework) elRework.textContent = String(reworkCount).padStart(2, '0');
-        } else if (predCode === 'PS' || predCode === 'RS') {
-          toolingCount++;
-          desc = `Baie 2 : Alerte Usure Cylindres (${predClass})`;
-          if (elTooling) elTooling.textContent = String(toolingCount).padStart(2, '0');
-        } else if (predCode === 'Cr' || predCode === 'In') {
-          desc = `Baie 3 : Rebut Refusion Four (${predClass})`;
-        }
-
-        return {
-          captureId: payload.captureId,
-          predictedClass: predCode,
-          predictedClassName: predClass,
-          confidence: confidence,
-          disposition: disposition,
-          description: desc,
-          groundTruthClass: sample?.gt_class || predClass,
-          isCorrect: sample?.is_correct ?? true,
-          heatmap: heatmap // Real PyTorch Grad-CAM attribution heatmap overlay!
-        };
-      };
-    }
-  });

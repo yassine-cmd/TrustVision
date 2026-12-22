@@ -1,0 +1,62 @@
+{
+  "question": "Is the S1 scratch baseline trained long enough?",
+  "steps": 200,
+  "budgets": {
+    "1pct": {
+      "scratch_accuracy": {
+        "42": 0.725,
+        "123": 0.7583,
+        "999": 0.7278
+      },
+      "scratch": {
+        "mean": 0.737,
+        "ci95": [
+          0.6911,
+          0.7829
+        ]
+      },
+      "simclr_published": {
+        "mean": 0.7324,
+        "ci95": [
+          0.7046,
+          0.7602
+        ]
+      },
+      "paired_gain_simclr_minus_scratch": {
+        "mean": -0.0046,
+        "ci95": [
+          -0.0289,
+          0.0197
+        ]
+      }
+    },
+    "5pct": {
+      "scratch_accuracy": {
+        "42": 0.9194,
+        "123": 0.8972,
+        "999": 0.9389
+      },
+      "scratch": {
+        "mean": 0.9185,
+        "ci95": [
+          0.8667,
+          0.9703
+        ]
+      },
+      "simclr_published": {
+        "mean": 0.8806,
+        "ci95": [
+          0.7597,
+          1.0
+        ]
+      },
+      "paired_gain_simclr_minus_scratch": {
+        "mean": -0.0379,
+        "ci95": [
+          -0.107,
+          0.0311
+        ]
+      }
+    }
+  }
+}

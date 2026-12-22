@@ -468,7 +468,7 @@ class TrustVisionOODPipeline:
         else:
             pred_label = self.classes[pred_idx]
             if confidence >= self.tau_risk:
-                routing = f"VOIE A (CONFORME: {confidence*100:.2f}% >= {self.tau_risk*100:.2f}%)"
+                routing = f"VOIE A (TRI AUTOMATIQUE: {confidence*100:.2f}% >= {self.tau_risk*100:.2f}%)"
             else:
                 routing = f"VOIE B (CONTRÔLE OPÉRATEUR: {confidence*100:.2f}% < {self.tau_risk*100:.2f}%)"
 

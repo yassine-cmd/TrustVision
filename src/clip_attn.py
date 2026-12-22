@@ -265,12 +265,16 @@ def load_clip(
     if device is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-    model = CLIPModel.from_pretrained(
-        model_name,
-        attn_implementation="eager",
-    ).to(device)
-    processor = CLIPProcessor.from_pretrained(model_name)
-    model.eval()
+    def load(**options: bool) -> Tuple[CLIPModel, CLIPProcessor]:
+        model = CLIPModel.from_pretrained(model_name, attn_implementation="eager", **options)
+        return model, CLIPProcessor.from_pretrained(model_name, **options)
+
+    try:
+        # Already downloaded: no network needed, so the demo also works offline.
+        model, processor = load(local_files_only=True)
+    except OSError:
+        model, processor = load()
+    model.to(device).eval()
     return model, processor
 
 

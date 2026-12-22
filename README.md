@@ -12,7 +12,7 @@ Projet intégrateur · Module **IA Avancée** · ENSA Fès · Pr. Oussama El Gan
 2. Choisir le runtime : **CPU** suffit pour l'audit et la démo (passer en **GPU T4** uniquement pour ré-entraîner de zéro).
 3. Exécuter les cellules dans l'ordre :
    * **Cellule 1** : Téléchargement du projet et vérification SHA-256 du découpage des données.
-   * **Cellule 2** : Lancement de la suite de tests (`!pytest -v`). **114 tests validés en ~53 s**.
+   * **Cellule 2** : Lancement de la suite de tests (`!pytest -v`). **127 tests validés**.
    * **Cellule 3** : Affichage de la matrice d'effets croisés et lancement du démonstrateur interactif Gradio (5 onglets).
 
 ### Option 2 : Exécution Locale (Terminal)
@@ -31,7 +31,7 @@ source .venv/bin/activate
 # 3. Installer les dépendances
 pip install -r requirements.txt
 
-# 4. Lancer les 114 tests de régression (durée ~53 s sur CPU)
+# 4. Lancer les 127 tests de régression (quelques minutes sur CPU)
 pytest -v
 
 # 5. Lancer l'interface interactive Gradio
@@ -50,7 +50,7 @@ Toutes les métriques ci-dessous sont issues du fichier consolidé [`results/cro
 | **S0** | **CLIP Linear Probe** (Réf.) | **99.44%** | 0.9945 | **0.0056** | 21.11% | — *(Réf.)* | — | — | 153.7 ms |
 | **S1** | **SimCLR Linear Probe** (100%) | 97.22% | 0.9722 | 0.0087 | 15.00% | 0.7118 | — | — | 6.3 ms |
 | **S2** | **Baseline CNN** ($T=0.9276$) | 98.06% | 0.9806 | 0.0121 | 21.11%† | 0.7663 | — | — | 6.3 ms (13.4 ms + OOD) |
-| **S3** | **CNN Défense Adversariale** | 93.89% | 0.9389 | 0.0379 | **76.11%** | — | **0.9090** | — | 6.3 ms |
+| **S3** | **CNN Défense Adversariale** | 93.89% | 0.9389 | 0.0307 | **76.11%** | — | **0.9090** | — | 6.3 ms |
 | **S4** | **Replay Seul** (Tampon 40/classe) | **93.06%** | 0.9306 | 0.0266‡ | 7.22% | — | — | **6.67%** | 6.3 ms |
 | **S4** | **EWC + Replay** ($\lambda=10$) | 86.39% | 0.8633 | 0.0765* | 15.00% | 0.7961 | 0.9831 | 7.22% | 6.3 ms |
 
@@ -60,7 +60,7 @@ Toutes les métriques ci-dessous sont issues du fichier consolidé [`results/cro
 
 ### Ce qu'il faut retenir de ces résultats :
 1. **Plafond de performance (S0)** : CLIP atteint 99.44% et sert d'oracle de référence pour la localisation spatiale d'attention (`clip_attn_test.npy`).
-2. **Gain massif avec peu d'étiquettes (S1)** : À **1% d'étiquettes** (~2 images/classe, moyenne 3 seeds `[42, 123, 999]`), SimCLR atteint **73.24%** contre **25.28%** pour le CNN brut (**+47.96 points**, IC 95% `[46.90 ; 49.02]`). À **5%**, SimCLR atteint **88.06%** contre **33.89%** (**+54.17 points** ; seed 42 seul : `73.06%` et `88.33%`).
+2. **Peu d'étiquettes (S1)** : à **1% d'étiquettes** (moyenne sur les seeds `[42, 123, 999]`), SimCLR atteint **73.24%** contre **25.28%** pour le CNN entraîné de zéro avec le même nombre d'époques ; à **5%**, **88.06%** contre **33.89%**. Cet écart vient surtout du budget d'entraînement : avec si peu d'images, le CNN de zéro ne fait que quelques pas de gradient. Avec 200 pas, il atteint **73.70%** à 1% et **91.85%** à 5%, donc SimCLR n'apporte pas de gain mesurable ici (`scripts/check_scratch_baseline.py`, `results/s1_scratch_check.json`). Une sonde sur CLIP figé fait mieux : **86.11%** à 1% et **97.59%** à 5% (`scripts/check_clip_few_labels.py`, `results/s0_clip_few_labels.json`).
 3. **Audit de confiance & explicabilité (S2)** : Le Temperature Scaling ($T=0.9276$) réduit l'ECE de **0.0129** à **0.0121** (IC 95% `[0.0079 ; 0.0263]`) et la NLL de `0.0590` à `0.0566`. Grad-CAM s'aligne avec l'attention de CLIP à **0.7663** de similarité cosinus (`0.7843` vs Integrated Gradients).
 4. **Défense robuste & stabilité XAI (S3)** : Sous attaque FGSM ($\varepsilon=0.03$), l'entraînement robuste fait passer l'exactitude de 21.11% à **76.11%**. Les explications visuelles restent stables à **0.9090** (stabilité intra-pipeline).
 5. **Apprentissage continu honnête (S4)** : En extension de classes sans identifiant de tâche (3 $\to$ 6 classes), le **Replay seul domine l'hybride EWC + Replay** (93.06% vs 86.39%). La pénalité EWC sur-contraint le petit réseau, un résultat scientifique négatif documenté en toute transparence.
@@ -68,43 +68,45 @@ Toutes les métriques ci-dessous sont issues du fichier consolidé [`results/cro
 
 ---
 
-## 🎛️ Démonstrateur Interactif Gradio & Jumeau Numérique (5 Onglets)
+## 🎛️ Démonstrateur Gradio
 
-L'application [`src/gradio_app.py`](src/gradio_app.py) regroupe l'ensemble du pipeline dans une station de télémétrie industrielle en 5 onglets :
+```bash
+python -m src.gradio_app   # puis ouvrir http://localhost:7860
+```
 
-* **Onglet 1 · CLIP & Attention ViT (S0)** : Test de prompts sémantiques ciblés acier et superposition des cartes d'attention spatiale multi-têtes (12 couches ViT).
-* **Onglet 2 · SimCLR & Efficacité d'Annotation (S1)** : Courbes comparatives SimCLR vs Scratch (1%, 5%, 10%, 100%) et évaluation d'inférence en direct des sondes gelées.
-* **Onglet 3 · Audit de Confiance, Défense FGSM & Sécurité OOD (S2/S3)** :
-  * Recalibration bayésienne via curseur de **Température ($T$)**.
-  * Résilience sous perturbation via curseur **Epsilon ($\varepsilon$)** et comparaison baseline vs modèle défendu.
-  * Cartes d'attribution spatiale **Grad-CAM** et **Integrated Gradients**.
-  * **Détection OOD & Aiguillage Automatisé** : Filtrage amont par distance de Mahalanobis ($D_M$) et énergie de Helmholtz ($S_E$), avec ré-aiguillage automatique vers la Voie B des images hors-distribution ou corrompues.
-* **Onglet 4 · Apprentissage Continu EWC (S4)** : Curseur **Lambda ($\lambda$)** illustrant en direct le compromis stabilité/plasticité entre rétention des anciennes classes (1–3) et acquisition des nouvelles classes (4–6).
-* **Onglet 5 · Inspection & Tri Automatisé (S5)** : Lanceur immersif vers la simulation physique Three.js WebGL (`/factory-line`) reproduisant le convoyeur industriel (0.85 m/s), la détection 4K zénithale et le vérin bistable asservi au seuil de confiance calibré $\tau_{95} = 0.9940$ (avec bouton de retour direct vers Gradio).
+Tous les modèles sont chargés au démarrage. Les résultats se mettent à jour dès qu'on change une image ou un réglage. Les six images d'exemple viennent du jeu de test.
+
+* **Vue d'ensemble** : les chiffres clés des étapes S0 à S4, avec un bouton vers chaque démonstration, et le tableau comparatif des modèles.
+* **01 · CLIP et attention (S0)** : cinq phrases au choix ou une phrase libre, l'exactitude mesurée pour chacune des cinq et la carte d'attention moyenne des 12 couches.
+* **02 · SimCLR (S1)** : courbes selon la part d'étiquettes, avec le contrôle à 200 pas, et essai de chaque modèle sur une image.
+* **03 · Confiance et attaque (S2/S3)** : le CNN standard et le CNN défendu côte à côte sur la même image, avec la température $T$, la force $\varepsilon$ de l'attaque FGSM, Grad-CAM, Integrated Gradients et la décision (tri automatique ou opérateur).
+* **04 · Apprentissage continu (S4)** : sans protection, EWC (λ de 0.1 à 100), EWC + rejeu, rejeu seul.
+* **05 · Ligne de tri 3D (bonus)** : ouvre `/factory-line`, une simulation Three.js où chaque tôle est classée par le modèle S2 via `/predict`. Une tôle est triée automatiquement si la confiance atteint $\tau_{95} = 0.9940$ et si le filtre OOD l'accepte ; sinon la ligne s'arrête et l'opérateur décide.
 
 ---
 
 ## 🛡️ Reproductibilité & Tests Automatisés
 
-Le dépôt est protégé par une suite de **114 tests automatisés** exécutables en **~53 secondes sur CPU** :
+Le dépôt est protégé par une suite de **127 tests automatisés** qui tournent en quelques minutes sur CPU :
 
 ```bash
 pytest -v
 ```
 
-### Répartition des 114 tests :
+### Répartition des 127 tests :
 * **`tests/test_colab_e2e.py` (7 tests)** : Vérifie la syntaxe AST des 4 notebooks, l'absence de chemins absolus en dur, et la présence de tous les checkpoints et fichiers de résultats.
-* **`tests/test_gradio_e2e.py` (21 tests)** : Valide le fonctionnement des 5 onglets, des curseurs et du graphe d'événements Gradio sans avoir à lancer de serveur web.
+* **`tests/test_gradio_e2e.py` (23 tests)** : Valide la vue d'ensemble, les 5 onglets, les réglages et le graphe d'événements Gradio sans lancer de serveur web.
 * **`tests/test_exp_a.py` (16 tests)** : Vérifie l'algèbre des têtes d'attention $QKV$, l'extraction ViT et le hachage SHA-256 du split.
 * **`tests/test_exp_b.py` (15 tests)** : Vérifie les contrats CNN, les bornes de bruit FGSM $[0, 1]$, la préservation du classement après calibration et Grad-CAM.
 * **`tests/test_exp_c.py` (22 tests)** : Vérifie la perte NT-Xent SimCLR, l'extension de tête 3 $\to$ 6 classes, la matrice de Fisher et le garde-fou « No-Harm » de calibration.
 * **`tests/test_ood.py` (13 tests)** : Vérifie l'interception des NaN/Inf, la détection Mahalanobis/Énergie et le respect de la latence industrielle (< 30 ms).
+* **`tests/test_factory_api.py` (11 tests)** : Vérifie `/predict` et les règles de tri de la ligne 3D (éjection, contrôle opérateur, entrées invalides), et que le bouton de l'onglet 5 ouvre la ligne au lieu de la télécharger.
 * **`tests/test_q3_artifacts.py` (20 tests)** : Garde-fous numériques du mini-article Q3 (sens des effets, tests appariés, effondrement des prédictions, contrôles négatifs calibration et Grad-CAM, bornes PGD/bruit, attaques fortes, corruptions, mécanisme, BatchNorm, variantes 3 partitions, augmentation, transfert, balayage fréquentiel, budget élargi et calibration signée).
 
 ### Garanties de Reproductibilité :
 1. **Découpage cryptographié** : `configs/splits.json` verrouille le split 70/10/20 avec son empreinte SHA-256 : `2848c9ae7cb7c2ef4197ce18e5dd4352d28430724b46953d27b61340921a510c`.
 2. **Graines figées** : Seeds fixées à `[42, 123, 999]` avec `torch.backends.cudnn.deterministic = True`.
-3. **Zéro dépendance réseau obligatoire** : Tous les checkpoints entraînés (~35 Mo au total) sont directement inclus dans `checkpoints/` pour une exécution immédiate hors ligne.
+3. **Checkpoints inclus** : tous les modèles entraînés (~64 Mo au total) sont dans `checkpoints/`. Seul le jeu NEU-CLS (~27 Mo) est téléchargé au premier accès ; ensuite tout tourne hors ligne.
 
 ---
 
@@ -123,7 +125,7 @@ TrustVision/
 ├── data/
 │   └── NEU-CLS/             # Jeu de données officiel (6 classes x 300 images)
 ├── factory_line/            # Jumeau numérique 3D WebGL (Three.js)
-│   ├── index.html           # Scène 3D PBR (convoyeur 0.85 m/s, tri bistable, nav Gradio)
+│   ├── index.html           # Scène 3D PBR (convoyeur, poste optique, trois baies de tri)
 │   └── industrial-machine-vision-scene/ # Code source et assets de la scène 3D
 ├── notebooks/
 │   ├── TrustVision_Master.ipynb  # Notebook maître d'évaluation et démo Colab
@@ -138,19 +140,24 @@ TrustVision/
 ├── scripts/
 │   ├── run_q3_audit.py      # Audit Q3 de base (PGD, bruit, variantes)
 │   ├── run_q3_revision.py   # Attaques fortes, transfert, fréquence, calibration signée, XAI, BatchNorm
-│   └── make_q3_figures.py   # Figures du mini-article
+│   ├── make_q3_figures.py   # Figures du mini-article
+│   ├── check_scratch_baseline.py  # Contrôle S1 : CNN de zéro sur 200 pas
+│   ├── check_clip_few_labels.py   # CLIP contre SimCLR à 1% et 5% d'étiquettes
+│   ├── check_report_controls.py   # Contrôles Grad-CAM, calibration S4 et filtre OOD
+│   └── plot_report_figures.py     # Figures du rapport
 ├── docs/                    # Documents locaux (article, guides), non versionnés
 ├── src/
 │   ├── clip_attn.py         # Implémentation CLIP & calcul QKV
 │   ├── data.py              # DataLoaders normalisés [0, 1]
 │   ├── eval.py              # Évaluation unifiée evaluate_all()
 │   ├── ewc.py               # Algorithmes EWC et replay
-│   ├── gradio_app.py        # Application complète de télémétrie Gradio (5 onglets)
+│   ├── factory_api.py       # Route /predict et règles de tri de la ligne 3D
+│   ├── gradio_app.py        # Application Gradio (vue d'ensemble et 5 onglets)
 │   ├── model.py             # Architecture standard TrustVisionCNN
 │   ├── ood.py               # Pipeline de sécurité industrielle Mahalanobis/Énergie
 │   ├── simclr.py            # Pré-entraînement contrastif SimCLR
 │   └── xai_cal_adv.py       # Grad-CAM, Integrated Gradients & FGSM
-└── tests/                   # 114 tests automatisés (pytest)
+└── tests/                   # 127 tests automatisés (pytest)
     ├── conftest.py          # Fixtures partagées
     ├── test_colab_e2e.py    # Tests Colab et intégrité des artefacts
     ├── test_gradio_e2e.py   # Tests E2E des 5 onglets de l'interface
@@ -158,6 +165,7 @@ TrustVision/
     ├── test_exp_b.py        # Tests piste B (S2/S3)
     ├── test_exp_c.py        # Tests piste C (S1/S4)
     ├── test_ood.py          # Tests piste Sécurité Industrielle OOD
+    ├── test_factory_api.py  # Tests de la route /predict et du tri de la ligne 3D
     └── test_q3_artifacts.py # Garde-fous numériques de l'audit Q3
 ```
 
@@ -186,7 +194,7 @@ le jeu NEU-CLS est téléchargé automatiquement au premier accès (~27 Mo) ; le
 checkpoints et les 20 JSON de `results/q3/` sont versionnés, donc l'audit et les
 figures se régénèrent sans réentraînement. Chaque stage écrit son propre JSON et
 peut être relancé seul. `pytest -q tests/test_q3_artifacts.py` vérifie les valeurs
-citées dans l'article ; `pytest -q` couvre les 114 tests du projet. Le rapport et
+citées dans l'article ; `pytest -q` couvre les 127 tests du projet. Le rapport et
 le mini-article sont conservés localement et ne sont pas publiés sur GitHub.
 
 | Métrique (moyenne sur 3 partitions) | S2 standard | S3 FGSM-AT | Δ |

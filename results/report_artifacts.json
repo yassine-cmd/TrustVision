@@ -1,0 +1,1013 @@
+{
+  "environment": {
+    "os": "Windows-11-10.0.26300-SP0",
+    "python": "3.12.10",
+    "cpu": "AMD64 Family 23 Model 24 Stepping 1, AuthenticAMD",
+    "cpu_cores_logical": 8,
+    "ram_gb": 13.94,
+    "cuda_available": false,
+    "libraries": {
+      "torch": "2.15.0+cpu",
+      "torchvision": "0.29.2+cpu",
+      "transformers": "4.57.6",
+      "gradio": "4.44.1",
+      "numpy": "2.5.2",
+      "scikit_learn": "1.9.1",
+      "matplotlib": "3.11.2",
+      "pillow": "10.4.0"
+    }
+  },
+  "model_parameters": {
+    "TrustVisionCNN_6cls": {
+      "total_params": 390438,
+      "trainable_params": 390438,
+      "buffers": 970,
+      "layers": [
+        {
+          "layer": "norm",
+          "type": "InputNormalization",
+          "output_shape": [
+            1,
+            3,
+            96,
+            96
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "block1.conv",
+          "type": "Conv2d",
+          "output_shape": [
+            1,
+            32,
+            96,
+            96
+          ],
+          "params": 864,
+          "trainable_params": 864
+        },
+        {
+          "layer": "block1.bn",
+          "type": "BatchNorm2d",
+          "output_shape": [
+            1,
+            32,
+            96,
+            96
+          ],
+          "params": 64,
+          "trainable_params": 64
+        },
+        {
+          "layer": "block1.relu",
+          "type": "ReLU",
+          "output_shape": [
+            1,
+            32,
+            96,
+            96
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "block1.pool",
+          "type": "MaxPool2d",
+          "output_shape": [
+            1,
+            32,
+            48,
+            48
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "block2.conv",
+          "type": "Conv2d",
+          "output_shape": [
+            1,
+            64,
+            48,
+            48
+          ],
+          "params": 18432,
+          "trainable_params": 18432
+        },
+        {
+          "layer": "block2.bn",
+          "type": "BatchNorm2d",
+          "output_shape": [
+            1,
+            64,
+            48,
+            48
+          ],
+          "params": 128,
+          "trainable_params": 128
+        },
+        {
+          "layer": "block2.relu",
+          "type": "ReLU",
+          "output_shape": [
+            1,
+            64,
+            48,
+            48
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "block2.pool",
+          "type": "MaxPool2d",
+          "output_shape": [
+            1,
+            64,
+            24,
+            24
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "block3.conv",
+          "type": "Conv2d",
+          "output_shape": [
+            1,
+            128,
+            24,
+            24
+          ],
+          "params": 73728,
+          "trainable_params": 73728
+        },
+        {
+          "layer": "block3.bn",
+          "type": "BatchNorm2d",
+          "output_shape": [
+            1,
+            128,
+            24,
+            24
+          ],
+          "params": 256,
+          "trainable_params": 256
+        },
+        {
+          "layer": "block3.relu",
+          "type": "ReLU",
+          "output_shape": [
+            1,
+            128,
+            24,
+            24
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "block3.pool",
+          "type": "MaxPool2d",
+          "output_shape": [
+            1,
+            128,
+            12,
+            12
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "block4.conv",
+          "type": "Conv2d",
+          "output_shape": [
+            1,
+            256,
+            12,
+            12
+          ],
+          "params": 294912,
+          "trainable_params": 294912
+        },
+        {
+          "layer": "block4.bn",
+          "type": "BatchNorm2d",
+          "output_shape": [
+            1,
+            256,
+            12,
+            12
+          ],
+          "params": 512,
+          "trainable_params": 512
+        },
+        {
+          "layer": "block4.relu",
+          "type": "ReLU",
+          "output_shape": [
+            1,
+            256,
+            12,
+            12
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "block4.pool",
+          "type": "MaxPool2d",
+          "output_shape": [
+            1,
+            256,
+            6,
+            6
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "global_pool",
+          "type": "AdaptiveAvgPool2d",
+          "output_shape": [
+            1,
+            256,
+            1,
+            1
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "dropout",
+          "type": "Dropout",
+          "output_shape": [
+            1,
+            256
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "fc",
+          "type": "Linear",
+          "output_shape": [
+            1,
+            6
+          ],
+          "params": 1542,
+          "trainable_params": 1542
+        }
+      ]
+    },
+    "TrustVisionCNN_3cls": {
+      "total_params": 389667,
+      "trainable_params": 389667,
+      "buffers": 970,
+      "layers": [
+        {
+          "layer": "norm",
+          "type": "InputNormalization",
+          "output_shape": [
+            1,
+            3,
+            96,
+            96
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "block1.conv",
+          "type": "Conv2d",
+          "output_shape": [
+            1,
+            32,
+            96,
+            96
+          ],
+          "params": 864,
+          "trainable_params": 864
+        },
+        {
+          "layer": "block1.bn",
+          "type": "BatchNorm2d",
+          "output_shape": [
+            1,
+            32,
+            96,
+            96
+          ],
+          "params": 64,
+          "trainable_params": 64
+        },
+        {
+          "layer": "block1.relu",
+          "type": "ReLU",
+          "output_shape": [
+            1,
+            32,
+            96,
+            96
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "block1.pool",
+          "type": "MaxPool2d",
+          "output_shape": [
+            1,
+            32,
+            48,
+            48
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "block2.conv",
+          "type": "Conv2d",
+          "output_shape": [
+            1,
+            64,
+            48,
+            48
+          ],
+          "params": 18432,
+          "trainable_params": 18432
+        },
+        {
+          "layer": "block2.bn",
+          "type": "BatchNorm2d",
+          "output_shape": [
+            1,
+            64,
+            48,
+            48
+          ],
+          "params": 128,
+          "trainable_params": 128
+        },
+        {
+          "layer": "block2.relu",
+          "type": "ReLU",
+          "output_shape": [
+            1,
+            64,
+            48,
+            48
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "block2.pool",
+          "type": "MaxPool2d",
+          "output_shape": [
+            1,
+            64,
+            24,
+            24
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "block3.conv",
+          "type": "Conv2d",
+          "output_shape": [
+            1,
+            128,
+            24,
+            24
+          ],
+          "params": 73728,
+          "trainable_params": 73728
+        },
+        {
+          "layer": "block3.bn",
+          "type": "BatchNorm2d",
+          "output_shape": [
+            1,
+            128,
+            24,
+            24
+          ],
+          "params": 256,
+          "trainable_params": 256
+        },
+        {
+          "layer": "block3.relu",
+          "type": "ReLU",
+          "output_shape": [
+            1,
+            128,
+            24,
+            24
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "block3.pool",
+          "type": "MaxPool2d",
+          "output_shape": [
+            1,
+            128,
+            12,
+            12
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "block4.conv",
+          "type": "Conv2d",
+          "output_shape": [
+            1,
+            256,
+            12,
+            12
+          ],
+          "params": 294912,
+          "trainable_params": 294912
+        },
+        {
+          "layer": "block4.bn",
+          "type": "BatchNorm2d",
+          "output_shape": [
+            1,
+            256,
+            12,
+            12
+          ],
+          "params": 512,
+          "trainable_params": 512
+        },
+        {
+          "layer": "block4.relu",
+          "type": "ReLU",
+          "output_shape": [
+            1,
+            256,
+            12,
+            12
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "block4.pool",
+          "type": "MaxPool2d",
+          "output_shape": [
+            1,
+            256,
+            6,
+            6
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "global_pool",
+          "type": "AdaptiveAvgPool2d",
+          "output_shape": [
+            1,
+            256,
+            1,
+            1
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "dropout",
+          "type": "Dropout",
+          "output_shape": [
+            1,
+            256
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "fc",
+          "type": "Linear",
+          "output_shape": [
+            1,
+            3
+          ],
+          "params": 771,
+          "trainable_params": 771
+        }
+      ]
+    },
+    "SimCLRProjectionHead": {
+      "total_params": 98688,
+      "trainable_params": 98688,
+      "buffers": 0,
+      "layers": [
+        {
+          "layer": "net.0",
+          "type": "Linear",
+          "output_shape": [
+            1,
+            256
+          ],
+          "params": 65792,
+          "trainable_params": 65792
+        },
+        {
+          "layer": "net.1",
+          "type": "ReLU",
+          "output_shape": [
+            1,
+            256
+          ],
+          "params": 0,
+          "trainable_params": 0
+        },
+        {
+          "layer": "net.2",
+          "type": "Linear",
+          "output_shape": [
+            1,
+            128
+          ],
+          "params": 32896,
+          "trainable_params": 32896
+        }
+      ]
+    },
+    "CLIP_LinearProbe_Head": {
+      "total_params": 3078,
+      "trainable_params": 3078
+    },
+    "CLIP_ViT_B32_Backbone": {
+      "total_params": 151277313,
+      "vision_model_params": 87456000,
+      "visual_projection_params": 393216
+    }
+  },
+  "inference_latencies": {
+    "cpu_cnn_only": {
+      "mean_ms": 6.319,
+      "median_ms": 6.082,
+      "p95_ms": 8.002
+    },
+    "cpu_cnn_plus_ood": {
+      "mean_ms": 13.372,
+      "median_ms": 13.038,
+      "p95_ms": 15.981
+    },
+    "cpu_clip_vit_b32_probe": {
+      "mean_ms": 153.698,
+      "median_ms": 151.502,
+      "p95_ms": 175.136
+    }
+  },
+  "diagnostic_train_vs_cal_curves": {
+    "baseline_cnn_s2": {
+      "epoch": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "train_loss": [
+        0.7011,
+        0.3186,
+        0.2032,
+        0.2592,
+        0.1654,
+        0.1497,
+        0.1218,
+        0.1062,
+        0.1093,
+        0.0876,
+        0.0706,
+        0.0627,
+        0.0548,
+        0.0534,
+        0.0542
+      ],
+      "train_acc": [
+        0.7635,
+        0.9071,
+        0.9413,
+        0.919,
+        0.9476,
+        0.9563,
+        0.9675,
+        0.9683,
+        0.9627,
+        0.9738,
+        0.9833,
+        0.981,
+        0.9873,
+        0.9865,
+        0.9865
+      ],
+      "cal_loss": [
+        1.4977,
+        0.2492,
+        0.5571,
+        0.2148,
+        0.1872,
+        0.1397,
+        0.1458,
+        0.2537,
+        0.1784,
+        0.1094,
+        0.1136,
+        0.1135,
+        0.1018,
+        0.0986,
+        0.0956
+      ],
+      "cal_acc": [
+        0.4889,
+        0.9056,
+        0.8056,
+        0.9333,
+        0.9556,
+        0.9611,
+        0.9389,
+        0.8944,
+        0.9333,
+        0.9667,
+        0.9556,
+        0.9667,
+        0.9667,
+        0.9722,
+        0.9722
+      ],
+      "epoch_compute_time_s": [
+        27.298,
+        22.098,
+        21.827,
+        22.457,
+        22.283,
+        21.975,
+        22.302,
+        22.481,
+        20.003,
+        22.775,
+        21.978,
+        21.993,
+        22.461,
+        22.311,
+        22.061
+      ],
+      "mean_epoch_compute_time_s": 22.42,
+      "disk_dataloader_pass_s": 3.417,
+      "total_compute_time_s": 336.3
+    },
+    "adversarial_cnn_s3": {
+      "epoch": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "train_loss": [
+        1.0394,
+        0.8567,
+        0.7633,
+        0.6748,
+        0.6177,
+        0.5862,
+        0.523,
+        0.4728,
+        0.4567,
+        0.4341,
+        0.4141,
+        0.3751,
+        0.3614,
+        0.3572,
+        0.3539
+      ],
+      "train_acc": [
+        0.6222,
+        0.6944,
+        0.7103,
+        0.75,
+        0.781,
+        0.7857,
+        0.8119,
+        0.8325,
+        0.8302,
+        0.8333,
+        0.8571,
+        0.8778,
+        0.8762,
+        0.8825,
+        0.8849
+      ],
+      "cal_loss": [
+        0.8928,
+        0.5397,
+        0.4768,
+        0.4006,
+        0.3567,
+        0.3921,
+        0.2955,
+        0.2838,
+        0.284,
+        0.2511,
+        0.2301,
+        0.2146,
+        0.2031,
+        0.2036,
+        0.2051
+      ],
+      "cal_acc": [
+        0.7,
+        0.8389,
+        0.8556,
+        0.8778,
+        0.8833,
+        0.8889,
+        0.9056,
+        0.9167,
+        0.9222,
+        0.9222,
+        0.9222,
+        0.9389,
+        0.9444,
+        0.9333,
+        0.9444
+      ],
+      "epoch_compute_time_s": [
+        34.049,
+        33.39,
+        35.574,
+        34.324,
+        36.509,
+        30.015,
+        29.934,
+        31.019,
+        32.296,
+        33.947,
+        33.704,
+        39.553,
+        34.688,
+        41.716,
+        33.471
+      ],
+      "mean_epoch_compute_time_s": 34.279,
+      "disk_dataloader_pass_s": 3.417,
+      "total_compute_time_s": 514.19
+    }
+  },
+  "s2_s3_confusion_and_per_class": {
+    "S2_CNN_Base": {
+      "confusion_matrix": [
+        [
+          60,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          59,
+          0,
+          1,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          60,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          5,
+          0,
+          55,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          60,
+          0
+        ],
+        [
+          0,
+          1,
+          0,
+          0,
+          0,
+          59
+        ]
+      ],
+      "per_class": {
+        "crazing": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "support": 60
+        },
+        "inclusion": {
+          "precision": 0.9077,
+          "recall": 0.9833,
+          "f1": 0.944,
+          "support": 60
+        },
+        "patches": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "support": 60
+        },
+        "pitted_surface": {
+          "precision": 0.9821,
+          "recall": 0.9167,
+          "f1": 0.9483,
+          "support": 60
+        },
+        "rolled-in_scale": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "support": 60
+        },
+        "scratches": {
+          "precision": 1.0,
+          "recall": 0.9833,
+          "f1": 0.9916,
+          "support": 60
+        }
+      },
+      "accuracy": 0.9806,
+      "macro_f1": 0.9806
+    },
+    "S3_CNN_Adv": {
+      "confusion_matrix": [
+        [
+          58,
+          0,
+          2,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          48,
+          0,
+          12,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          60,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          5,
+          0,
+          54,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          60,
+          0
+        ],
+        [
+          0,
+          2,
+          0,
+          0,
+          0,
+          58
+        ]
+      ],
+      "per_class": {
+        "crazing": {
+          "precision": 0.9831,
+          "recall": 0.9667,
+          "f1": 0.9748,
+          "support": 60
+        },
+        "inclusion": {
+          "precision": 0.8727,
+          "recall": 0.8,
+          "f1": 0.8348,
+          "support": 60
+        },
+        "patches": {
+          "precision": 0.9677,
+          "recall": 1.0,
+          "f1": 0.9836,
+          "support": 60
+        },
+        "pitted_surface": {
+          "precision": 0.8182,
+          "recall": 0.9,
+          "f1": 0.8571,
+          "support": 60
+        },
+        "rolled-in_scale": {
+          "precision": 1.0,
+          "recall": 1.0,
+          "f1": 1.0,
+          "support": 60
+        },
+        "scratches": {
+          "precision": 1.0,
+          "recall": 0.9667,
+          "f1": 0.9831,
+          "support": 60
+        }
+      },
+      "accuracy": 0.9389,
+      "macro_f1": 0.9389
+    }
+  },
+  "ood_benchmark": {
+    "mahalanobis_threshold_tau": 1584.42,
+    "in_distribution_test": {
+      "num_samples": 360,
+      "maha_mean": 302.38,
+      "maha_p95": 813.2,
+      "energy_mean": 6.458,
+      "false_positive_rate_at_tau": 0.0028
+    },
+    "synthetic_ood": {
+      "gaussian_noise_035": {
+        "num_samples": 360,
+        "maha_mean": 445446.5,
+        "maha_median": 479822.31,
+        "energy_mean": 79.735,
+        "tpr_at_tau": 1.0,
+        "auroc_mahalanobis": 1.0
+      },
+      "uniform_random_texture": {
+        "num_samples": 360,
+        "maha_mean": 456028.53,
+        "maha_median": 455842.56,
+        "energy_mean": 80.941,
+        "tpr_at_tau": 1.0,
+        "auroc_mahalanobis": 1.0
+      },
+      "inverted_high_contrast": {
+        "num_samples": 360,
+        "maha_mean": 1491.09,
+        "maha_median": 635.64,
+        "energy_mean": 5.627,
+        "tpr_at_tau": 0.2944,
+        "auroc_mahalanobis": 0.8123
+      }
+    },
+    "sanitizer_checks": {
+      "nan_rejected": true,
+      "low_res_rejected": true
+    }
+  }
+}

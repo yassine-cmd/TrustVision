@@ -20,11 +20,12 @@ export function mesh(g, geo, material, at = [0, 0, 0], shadow = true) {
 }
 
 export function box(g, size, at, material, bevel = 0, shadow = true) {
-  return mesh(g, bevel ? new RoundedBoxGeometry(...size, 1, bevel) : new T.BoxGeometry(...size), material, at, shadow);
+  return mesh(g, bevel ? new RoundedBoxGeometry(...size, bevel >= .006 ? 2 : 1, bevel) : new T.BoxGeometry(...size), material, at, shadow);
 }
 
 export function pin(g, radius, length, at, material, axis = 'y', sides = 20, radiusBottom = radius) {
-  const m = mesh(g, new T.CylinderGeometry(radius, radiusBottom, length, sides), material, at);
+  const smooth = sides <= 8 ? sides : Math.max(sides, radius > .05 ? 48 : radius > .018 ? 28 : 14);
+  const m = mesh(g, new T.CylinderGeometry(radius, radiusBottom, length, smooth), material, at);
   if (axis !== 'y') m.quaternion.setFromUnitVectors(Y, AXES[axis]);
   return m;
 }
@@ -57,6 +58,23 @@ export function fitting(g, at, axis, metal, boot, size = .009, direction = 1) {
   pin(g, size * .68, size * 1.4, shift(size * .7), boot, axis, 12);
 }
 
+// Follows a path with rings only where it bends: smooth elbows, no wasted triangles on straights.
+class SampledPath extends T.Curve {
+  constructor(path) {
+    super();
+    this.samples = [];
+    path.curves.forEach((c) => {
+      const n = c.isLineCurve3 ? 1 : 9;
+      for (let i = this.samples.length ? 1 : 0; i <= n; i++) this.samples.push([c.getPoint(i / n), c.getTangent(i / n)]);
+    });
+  }
+  at(u) { return this.samples[Math.round(u * (this.samples.length - 1))]; }
+  getPointAt(u, target = new T.Vector3()) { return target.copy(this.at(u)[0]); }
+  getTangentAt(u, target = new T.Vector3()) { return target.copy(this.at(u)[1]); }
+  getPoint(u, target) { return this.getPointAt(u, target); }
+  getTangent(u, target) { return this.getTangentAt(u, target); }
+}
+
 export function wire(g, points, radius, material, corner = .034) {
   const path = new T.CurvePath();
   const p = points.map(v);
@@ -71,7 +89,8 @@ export function wire(g, points, radius, material, corner = .034) {
     a = exit;
   }
   path.add(new T.LineCurve3(a, p.at(-1)));
-  const geo = new T.TubeGeometry(path, Math.max(14, Math.min(96, Math.ceil(path.getLength() / .027))), radius, 6, false);
+  const run = new SampledPath(path);
+  const geo = new T.TubeGeometry(run, run.samples.length - 1, radius, 10, false);
   return mesh(g, geo, material, [0, 0, 0], false);
 }
 
