@@ -36,12 +36,14 @@ COLAB.md
 data/
 *.zip
 
+# Local only: backups, working notes, figures of the private report
+backups/
+notebooks/backup_pre_fix/
+HANDOFF.md
+results/figures/rapport_*
+
 # Node & Frontend Builds
 node_modules/
 **/node_modules/
 dist/
 **/dist/
-
-
-
-

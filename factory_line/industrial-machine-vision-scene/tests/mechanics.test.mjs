@@ -82,6 +82,19 @@ test('a pending decision stops at the index; a review requires explicit routing'
   assert.equal(held.lane, 'scrap');
 });
 
+test('when S2 and CLIP disagree, the plate waits at the first bay and the operator can follow either', () => {
+  const answer = { disposition: 'review', predictedClass: 'In', secondOpinion: { predictedClass: 'PS', confidence: .99 } };
+  for (const [choose, lane] of [['routeToReject', 'scrap'], ['followClip', 'tooling']]) {
+    const [m, held] = lineHoldingPlate2();
+    assert.equal(m.resolve(held.capture.id, answer), true);
+    for (let i = 0; i < 600; i++) m.step();
+    close(held.z, BAYS.bay2.z);
+    assert.equal(m[choose](), true);
+    for (let i = 0; i < 800; i++) m.step();
+    assert.deepEqual([held.state, held.lane], ['settled', lane]);
+  }
+});
+
 test('a reviewed plate routed to pass resets lane, bypasses ejector, and rolls down outfeed to pass stack', () => {
   const [m, held] = lineHoldingPlate2();
   assert.equal(m.speed, 0);
@@ -223,7 +236,11 @@ test('the bridge sends only the image, and says where each result comes from', a
   assert.deepEqual(Object.keys(sent).sort(), ['captureId', 'imageDataUrl']);
   assert.deepEqual([live.source, live.predictedClass, live.latency, bridge.status], ['http', 'In', 7, 'live']);
 
-  for (const missing of [() => new Response('', { status: 404 }), () => { throw new TypeError('offline'); }]) {
+  const opinion = { predictedClass: 'PS', confidence: .9 };
+  assert.deepEqual(validateResult({ ...answer, secondOpinion: opinion }, '1:2').secondOpinion, opinion);
+  assert.equal(validateResult({ ...answer, secondOpinion: { predictedClass: 'OK', confidence: 2 } }, '1:2').secondOpinion, null);
+
+  for (const missing of [() => new Response('', { status: 404 }), () => new Response('', { status: 501 }), () => { throw new TypeError('offline'); }]) {
     reply = missing;
     const stored = await bridge.inspect(payload, sample);
     assert.deepEqual([stored.source, stored.predictedClass, stored.latency, bridge.status], ['stored', sample.pred_code, null, 'stored']);

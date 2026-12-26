@@ -20,11 +20,13 @@ import numpy as np  # noqa: E402
 import torch  # noqa: E402
 from matplotlib.ticker import FuncFormatter, NullLocator  # noqa: E402
 
-ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
+REPO_ROOT = Path(__file__).resolve().parent.parent
+ROOT = REPO_ROOT
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from src.data import NEU_CLASSES, get_dataloaders  # noqa: E402
-from src.eval import load_model_checkpoint  # noqa: E402
+from src.eval import load_model_checkpoint, load_s2_temperature  # noqa: E402
 from src.xai_cal_adv import GradCAM, integrated_gradients  # noqa: E402
 
 OUT = ROOT / "results/figures"
@@ -55,6 +57,7 @@ def comma(axis, digits=2):
 
 
 def save(fig, name):
+    OUT.mkdir(parents=True, exist_ok=True)
     fig.savefig(OUT / f"rapport_{name}.pdf", bbox_inches="tight", pad_inches=0.03)
     plt.close(fig)
     print(f"rapport_{name}.pdf")
@@ -195,7 +198,8 @@ def forgetting():
     for ax, key, name in ((axes[0], "old_acc", "3 anciennes classes"), (axes[1], "new_acc", "3 nouvelles classes")):
         ax.plot(lam, [v["metrics"][key] * 100 for v in ewc], "o-", color=ORANGE, label="EWC seul", clip_on=False, zorder=3)
         ax.axhline(s4["replay"]["metrics"][key] * 100, color=BLUE, label="Replay seul")
-        ax.axhline(s4["ewc_replay"]["metrics"][key] * 100, color=AQUA, ls="--", label="EWC (λ = 10) + Replay")
+        ax.axhline(s4["ewc_replay"]["metrics"][key] * 100, color=AQUA, ls="--",
+                   label=f"EWC (λ = {fr(s4['ewc_replay']['ewc_lambda'], 1).removesuffix(',0')}) + Replay")
         ax.set(xscale="log", ylim=(0, 104), title=name, xlabel="Coefficient EWC λ")
         ax.set_xticks([0.1, 1, 10, 100], ["0,1", "1", "10", "100"])
         ax.xaxis.set_minor_locator(NullLocator())
@@ -274,8 +278,9 @@ def explanations(base, adv, x, y):
 
 
 def examples(base, x, y):
+    t_s2 = load_s2_temperature(REPO_ROOT)
     with torch.no_grad():
-        prob = torch.cat([torch.softmax(base(b) / 0.9276, 1) for b in x.split(60)])
+        prob = torch.cat([torch.softmax(base(b) / t_s2, 1) for b in x.split(60)])
     conf, pred = prob.max(1)
     good = [int(((y == c) & (pred == y)).nonzero()[0]) for c in range(4)]
     bad = (pred != y).nonzero().flatten()[:4].tolist()

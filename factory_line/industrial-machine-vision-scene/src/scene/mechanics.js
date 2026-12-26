@@ -28,7 +28,10 @@ export function assignPlateBay(p) {
     p.lane = 'pass';
     return;
   }
-  const bay = p.route ? BAY_OF_CLASS[p.result?.predictedClass] ?? BAYS.bay3 : null;
+  let bay = p.route ? BAY_OF_CLASS[p.result?.predictedClass] ?? BAYS.bay3 : null;
+  // The belt cannot go back: a plate under review waits at the first bay that S2 or CLIP chose.
+  const clipBay = p.route === 'review' ? BAY_OF_CLASS[p.result?.secondOpinion?.predictedClass] : null;
+  if (clipBay && clipBay.z < bay.z) bay = clipBay;
   p.targetBay = bay?.id ?? null;
   p.divertZ = bay?.z ?? BAYS.bay1.z;
   p.lane = bay?.lane ?? null;
@@ -232,6 +235,14 @@ export class Machine {
     const bay = Object.values(BAYS).findIndex((b) => b.z === p.divertZ) + 1;
     this.note = `Tôle #${p.id} envoyée en baie ${bay} par l'opérateur`;
     return true;
+  }
+
+  // The operator trusts CLIP: its class replaces the one of S2.
+  followClip() {
+    const p = this.review;
+    if (!p?.result?.secondOpinion) return false;
+    p.result = { ...p.result, ...p.result.secondOpinion, followedClip: true };
+    return this.routeToReject();
   }
 
   routeToPass() {

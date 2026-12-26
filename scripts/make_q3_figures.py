@@ -26,10 +26,11 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[1]
-Q3 = ROOT / "results" / "q3"
-FIG = ROOT / "docs" / "mini article" / "article" / "figures"
-GALLERY = ROOT / "results" / "figures"
+REPO_ROOT = Path(__file__).resolve().parents[1]
+ROOT = REPO_ROOT
+Q3 = REPO_ROOT / "results" / "q3"
+FIG = REPO_ROOT / "docs" / "mini article" / "article" / "figures"
+GALLERY = REPO_ROOT / "results" / "figures"
 
 CLASS_NAMES = [
     "crazing",
@@ -70,7 +71,10 @@ plt.rcParams.update(
 
 
 def load(name):
-    return json.loads((Q3 / name).read_text(encoding="utf-8"))
+    path = Q3 / name
+    if not path.exists():
+        raise FileNotFoundError(f"Missing Q3 artifact JSON: {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def splits():
@@ -207,6 +211,8 @@ def make_confusion_figure():
     panel_confusion(ax2, cm_s3, "(b) S3, PGD-10")
     ax1.set_ylabel("Classe réelle")
     fig.subplots_adjust(left=0.25, right=0.99, top=0.93, bottom=0.34, wspace=0.06)
+    FIG.mkdir(parents=True, exist_ok=True)
+    GALLERY.mkdir(parents=True, exist_ok=True)
     fig.savefig(FIG / "fig_q3_confusion.pdf", bbox_inches="tight", pad_inches=0.02)
     fig.savefig(GALLERY / "q3_confusion_pgd_fgsm.png", dpi=300, bbox_inches="tight", pad_inches=0.02)
     plt.close(fig)

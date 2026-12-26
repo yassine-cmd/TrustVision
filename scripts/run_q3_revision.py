@@ -58,11 +58,14 @@ import torch.nn.functional as F
 from PIL import Image
 from torch.utils.data import DataLoader
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "scripts"))
+REPO_ROOT = Path(__file__).resolve().parents[1]
+ROOT = REPO_ROOT
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+if str(REPO_ROOT / "scripts") not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
-_spec = importlib.util.spec_from_file_location("q3audit", ROOT / "scripts" / "run_q3_audit.py")
+_spec = importlib.util.spec_from_file_location("q3audit", REPO_ROOT / "scripts" / "run_q3_audit.py")
 q = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(q)
 
@@ -70,8 +73,8 @@ from src.eval import compute_classification_metrics, fgsm_attack
 from src.train import train_cnn
 from src.xai_cal_adv import GradCAM
 
-CKPT = ROOT / "checkpoints"
-OUT = ROOT / "results" / "q3"
+CKPT = REPO_ROOT / "checkpoints"
+OUT = REPO_ROOT / "results" / "q3"
 DEVICE = q.DEVICE
 EPS = q.EPS
 SEEDS = (42, 123, 999)
@@ -82,7 +85,7 @@ def dump(name: str, payload: dict) -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / name
     path.write_text(json.dumps(q.to_py(payload), indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"  wrote {path.relative_to(ROOT)}", flush=True)
+    print(f"  wrote {path.relative_to(REPO_ROOT)}", flush=True)
 
 
 def loader128(seed: int) -> DataLoader:
@@ -218,16 +221,35 @@ def stage_corruptions():
 # --------------------------------------------------------------------------- #
 # stronger attacks on all splits
 # --------------------------------------------------------------------------- #
-def stage_attacks():
+def stage_attacks(use_cache: bool = True):
     print("[attacks] PGD-20 @0.03, PGD-10 @0.05, PGD-10 x3 restarts (worst-case)", flush=True)
+    expected_ckpts = [model_path(stem, s) for s in SEEDS for _, stem in (("S2", "cnn_base"), ("S3", "cnn_adv"))]
+    expected_meta = q.build_cache_meta(
+        expected_ckpts,
+        extra={
+            "eps": EPS,
+            "pgd_alpha": round(EPS / 4, 5),
+            "random_start": True,
+            "restarts": 3,
+            "selection": "highest CE loss among fooling restarts, else highest CE loss overall",
+        },
+    )
     result = {
         "eps": EPS,
         "pgd": {"alpha": round(EPS / 4, 5), "random_start": True},
-        "multirestart": {"steps": 10, "restarts": 3, "selection": "first fooling restart, else restart 0"},
+        "multirestart": {
+            "steps": 10,
+            "restarts": 3,
+            "selection": "highest CE loss among fooling restarts, else highest CE loss overall",
+        },
+        "cache_meta": expected_meta,
         "splits": {},
     }
-    if (OUT / "revision_attacks.json").exists():
-        result = json.loads((OUT / "revision_attacks.json").read_text(encoding="utf-8"))
+    cache_path = OUT / "revision_attacks.json"
+    if use_cache and cache_path.exists():
+        cached = json.loads(cache_path.read_text(encoding="utf-8"))
+        if q.cache_meta_matches(cached, expected_meta, "revision_attacks.json"):
+            result = cached
     for seed in SEEDS:
         print(f"[attacks] seed {seed}", flush=True)
         loader = loader128(seed)
@@ -236,7 +258,7 @@ def stage_attacks():
             model = q.load_model(model_path(stem, seed))
             entry = result["splits"][str(seed)].setdefault(key, {})
             for label, eps, steps in [("pgd20_0.03", EPS, 20), ("pgd10_0.05", 0.05, 10)]:
-                if label in entry:
+                if use_cache and label in entry:
                     print(f"  [{seed} {key} {label}] cached", flush=True)
                     continue
                 t0 = time.perf_counter()
@@ -246,8 +268,8 @@ def stage_attacks():
                 entry[label] = q.metric_block(F.softmax(logits, 1), labels, preds)
                 print(f"  [{seed} {key} {label}] {time.perf_counter()-t0:.0f}s "
                       f"acc={entry[label]['accuracy']:.4f}", flush=True)
-            # multi-restart PGD-10, worst case per image
-            if "pgd10_mr3_worst" in entry:
+            # multi-restart PGD-10, worst case per image (deterministic max-loss selection)
+            if use_cache and "pgd10_mr3_worst" in entry:
                 print(f"  [{seed} {key} pgd10_mr3] cached", flush=True)
                 del model
                 continue
@@ -263,12 +285,19 @@ def stage_attacks():
                 restart_accs.append(round(float((logits_r.argmax(1) == labels_r).float().mean()), 4))
                 print(f"  [{seed} {key} pgd10 restart {r}] {time.perf_counter()-t0:.0f}s "
                       f"acc={restart_accs[-1]:.4f}", flush=True)
-            worst = restart_logits[0].clone()
-            worst_correct = worst.argmax(1) == labels_ref
-            for logits_r in restart_logits[1:]:
-                fool = worst_correct & (logits_r.argmax(1) != labels_ref)
-                worst[fool] = logits_r[fool]
-                worst_correct = worst.argmax(1) == labels_ref
+            stacked = torch.stack(restart_logits, dim=0)  # (R, N, C)
+            losses = torch.stack(
+                [F.cross_entropy(lg, labels_ref, reduction="none") for lg in restart_logits],
+                dim=0,
+            )  # (R, N)
+            fooled = stacked.argmax(dim=2) != labels_ref.unsqueeze(0)  # (R, N)
+            any_fooled = fooled.any(dim=0)
+            masked_losses = torch.where(fooled, losses, torch.full_like(losses, float("-inf")))
+            best_idx = torch.where(
+                any_fooled, masked_losses.argmax(dim=0), losses.argmax(dim=0)
+            )  # (N,)
+            sample_idx = torch.arange(labels_ref.size(0))
+            worst = stacked[best_idx, sample_idx]
             entry["pgd10_mr3_worst"] = q.metric_block(
                 F.softmax(worst, 1), labels_ref, worst.argmax(1)
             )
@@ -521,15 +550,26 @@ def variant_path(name: str, seed: int) -> Path:
     return CKPT / f"cnn_adv_seed{seed}_{suffix}.pt"
 
 
-def stage_variants_multi():
+def stage_variants_multi(use_cache: bool = True):
     print("[variants_multi] eps/mix/noise training on splits 123/999 (+ seed 42 merge)", flush=True)
-    result = {"per_seed": {}}
+    seed42_ckpts = [variant_path(name, 42) for name in VARIANT_SPECS]
+    expected_v42_meta = q.build_cache_meta(seed42_ckpts, extra={"eps": EPS, "seed": 42})
+    all_ckpts = [variant_path(name, s) for s in SEEDS for name in VARIANT_SPECS]
+    result = {
+        "cache_meta": q.build_cache_meta(all_ckpts, extra={"eps": EPS, "seeds": list(SEEDS)}),
+        "per_seed": {},
+    }
     existing = OUT / "variants.json"
-    if existing.exists():
-        v42 = json.loads(existing.read_text(encoding="utf-8"))["variants"]
-        result["per_seed"]["42"] = v42
-        dump("variants_multiseed.json", result)
-    for seed in (123, 999):
+    reused_42 = False
+    if use_cache and existing.exists():
+        cached_v42 = json.loads(existing.read_text(encoding="utf-8"))
+        if q.cache_meta_matches(cached_v42, expected_v42_meta, "variants.json"):
+            result["per_seed"]["42"] = cached_v42["variants"]
+            reused_42 = True
+            dump("variants_multiseed.json", result)
+
+    seeds_to_run = (123, 999) if reused_42 else SEEDS
+    for seed in seeds_to_run:
         _, _, test_loader, _ = q.loaders(seed)
         entry_seed = {}
         for name, kwargs in VARIANT_SPECS.items():
@@ -551,6 +591,7 @@ def stage_variants_multi():
             result["per_seed"][str(seed)] = entry_seed
             dump("variants_multiseed.json", result)  # incremental safety
             del model
+    result["cache_meta"] = q.build_cache_meta(all_ckpts, extra={"eps": EPS, "seeds": list(SEEDS)})
     dump("variants_multiseed.json", result)
 
 
@@ -716,10 +757,20 @@ def _calib_fields(block: dict) -> dict:
 
 def stage_signed_calib():
     print("[signed_calib] confidence - accuracy, clean/FGSM/PGD, all splits", flush=True)
+    expected_sha = q.splits_sha256()
     audit = json.loads((OUT / "audit.json").read_text(encoding="utf-8"))
     multi = json.loads((OUT / "multiseed.json").read_text(encoding="utf-8"))
-    strong = json.loads((OUT / "strong_attack.json").read_text(encoding="utf-8"))["splits"]
-    result = {"note": "positive gap = overconfidence; ECE is unsigned", "per_seed": {}}
+    strong = json.loads((OUT / "strong_attack.json").read_text(encoding="utf-8"))
+    for label, payload in (("audit.json", audit), ("multiseed.json", multi), ("strong_attack.json", strong)):
+        meta_sha = (payload.get("cache_meta") or {}).get("splits_sha256") or (payload.get("protocol") or {}).get("splits_sha256")
+        if meta_sha and meta_sha != expected_sha:
+            raise ValueError(f"{label} splits_sha256 mismatch: {meta_sha} != {expected_sha}")
+    strong_splits = strong["splits"]
+    result = {
+        "note": "positive gap = overconfidence; ECE is unsigned",
+        "splits_sha256": expected_sha,
+        "per_seed": {},
+    }
     for seed in SEEDS:
         result["per_seed"][str(seed)] = {}
         for key in ("S2", "S3"):
@@ -733,7 +784,7 @@ def stage_signed_calib():
             result["per_seed"][str(seed)][key] = {
                 "clean": _calib_fields(clean),
                 "fgsm": _calib_fields(fgsm),
-                "pgd": _calib_fields(strong[str(seed)][key]["pgd10_0.03"]),
+                "pgd": _calib_fields(strong_splits[str(seed)][key]["pgd10_0.03"]),
             }
         dump("signed_calibration.json", result)
     summary = {}
@@ -758,8 +809,14 @@ def main():
                  "signed_calib", "all"],
         default="all",
     )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="recompute attacks and seed-42 variant entries instead of reusing cached JSONs",
+    )
     args = parser.parse_args()
-    os.chdir(ROOT)
+    os.chdir(REPO_ROOT)
+    use_cache = not args.no_cache
     t0 = time.perf_counter()
     if args.stage in ("corruptions", "all"):
         stage_corruptions()
@@ -770,9 +827,9 @@ def main():
     if args.stage in ("bn", "all"):
         stage_bn()
     if args.stage in ("attacks", "all"):
-        stage_attacks()
+        stage_attacks(use_cache=use_cache)
     if args.stage in ("variants_multi", "all"):
-        stage_variants_multi()
+        stage_variants_multi(use_cache=use_cache)
     if args.stage in ("aug", "all"):
         stage_aug()
     if args.stage in ("transfer", "all"):

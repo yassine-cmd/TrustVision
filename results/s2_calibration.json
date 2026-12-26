@@ -4,10 +4,15 @@
   "checkpoint": "checkpoints/cnn_base_seed42.pt",
   "seed": 42,
   "temperature_scaling": {
-    "optimal_temperature_T": 0.9276,
+    "optimal_temperature_T": 0.927,
+    "temperature_fitted": 0.927,
+    "calibration_accepted": true,
+    "calibration_nll": 0.0831,
+    "calibration_nll_fitted": 0.0825,
     "argmax_invariant": true,
     "uncalibrated_test_metrics": {
       "accuracy": 0.9806,
+      "macro_f1": 0.9806,
       "ece": 0.0129,
       "ece_ci": [
         0.0094,
@@ -34,10 +39,10 @@
           0.0,
           0.0,
           0.0,
-          0.5844545364379883,
-          0.6371577978134155,
-          0.7497410774230957,
-          0.8594744205474854,
+          0.5844544768333435,
+          0.6371577382087708,
+          0.7497411370277405,
+          0.8594743609428406,
           0.9909619092941284
         ],
         "counts": [
@@ -56,9 +61,10 @@
     },
     "calibrated_test_metrics": {
       "accuracy": 0.9806,
+      "macro_f1": 0.9806,
       "ece": 0.0121,
       "ece_ci": [
-        0.0079,
+        0.0078,
         0.0263
       ],
       "nll": 0.0566,
@@ -82,11 +88,11 @@
           0.0,
           0.0,
           0.0,
-          0.5780713558197021,
-          0.6326515674591064,
-          0.7633331418037415,
-          0.8625619411468506,
-          0.9924321174621582
+          0.5781419277191162,
+          0.6327935457229614,
+          0.763516902923584,
+          0.8627448678016663,
+          0.9924529194831848
         ],
         "counts": [
           0,
@@ -106,13 +112,21 @@
     "nll_reduction": 0.0024
   },
   "xai_methods_comparison": {
-    "num_compared": 120,
-    "gradcam_vs_ig_mean_cosine": 0.7843,
-    "gradcam_vs_ig_std_cosine": 0.0955,
-    "ig_mean_completeness_rel_error": 0.0174
+    "num_compared": 360,
+    "class_counts": {
+      "0": 60,
+      "1": 60,
+      "2": 60,
+      "3": 60,
+      "4": 60,
+      "5": 60
+    },
+    "gradcam_vs_ig_mean_cosine": 0.7418,
+    "gradcam_vs_ig_std_cosine": 0.1181,
+    "ig_mean_completeness_rel_error": 0.0211
   },
   "xai_clip_vit_attention_alignment": {
     "reference_file": "results/clip_attn_test.npy",
-    "mean_cosine_similarity": 0.7663
+    "mean_cosine_similarity": 0.8019
   }
 }

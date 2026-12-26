@@ -1112,9 +1112,15 @@ function buildRollerStations(s, M, makeRoller) {
   tag(s, [.363, .104], [0, G.outputY + .053, stopZ + .054], 'SORTIE', 'TÔLES ACCEPTÉES', { width: 256, accent: '#91cdb1' });
   tableFrame(s, M, [-.40, .40], [3.79, 4.67], G.outputY - .047);
 
+  let rollerMismatchWarned = false;
   return (machine, alpha) => {
+    if (rollerVisual.length !== machine.rollers.length && !rollerMismatchWarned) {
+      rollerMismatchWarned = true;
+      console.warn(`Roller count mismatch: visual=${rollerVisual.length}, machine=${machine.rollers.length}`);
+    }
     rollerVisual.forEach((row, i) => {
-      const rollerData = machine.rollers[i % machine.rollers.length];
+      if (i >= machine.rollers.length) return;
+      const rollerData = machine.rollers[i];
       if (rollerData) {
         const { prev, angle } = rollerData;
         row.mesh.rotation[row.kind === 'chute' ? 'z' : 'x'] = lerp(prev, angle, alpha);
@@ -1394,7 +1400,7 @@ export function createCell(scene, kit) {
     });
   }
 
-  function sync(machine, a, drawings, cameraView) {
+  function sync(machine, a, drawings, cameraView, hmiDirty = false) {
     const distance = lerp(machine.prev.distance, machine.distance, a);
     c.setBelt(distance);
     loader(machine, a);
@@ -1412,9 +1418,38 @@ export function createCell(scene, kit) {
       const isChute = p.state === 'pushing' || p.state === 'chute' || (['fall', 'landing', 'settled'].includes(p.state) && p.x > 0.5);
       part.rotation.set(isChute ? 0 : -angle, 0, isChute ? angle : 0);
     }
-    if (hmiTex) hmiTex.needsUpdate = true;
+    if (hmiTex && hmiDirty) hmiTex.needsUpdate = true;
   }
-  return { showRoutes, sync, rebuildBlanks, blanks };
+
+  function dispose() {
+    const geometries = new Set();
+    const mats = new Set();
+    const textures = new Set();
+    const collectMaterial = (mat) => {
+      if (!mat || mats.has(mat)) return;
+      mats.add(mat);
+      for (const value of Object.values(mat)) {
+        if (value && value.isTexture) textures.add(value);
+      }
+    };
+    [environment, staticAssembly, live, overlay, ...Object.values(route)].forEach((group) => {
+      group.traverse((obj) => {
+        if (obj.geometry) geometries.add(obj.geometry);
+        if (Array.isArray(obj.material)) obj.material.forEach(collectMaterial);
+        else collectMaterial(obj.material);
+      });
+    });
+    geometries.add(plateGeo);
+    plateMats.forEach((arr) => arr.forEach(collectMaterial));
+    Object.values(M).forEach(collectMaterial);
+    Object.values(highlight).forEach(collectMaterial);
+    if (hmiTex) textures.add(hmiTex);
+    textures.forEach((tex) => tex.dispose());
+    mats.forEach((mat) => mat.dispose());
+    geometries.forEach((geo) => geo.dispose());
+  }
+
+  return { showRoutes, sync, rebuildBlanks, blanks, dispose };
 }
 
 export function factoryLighting(scene, renderer) {

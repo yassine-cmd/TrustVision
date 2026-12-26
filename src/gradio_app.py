@@ -14,7 +14,10 @@ Integrates the full research & deployment pipeline (S0 through S5):
 
 from __future__ import annotations
 
+import html
 import json
+import logging
+import os
 import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -31,38 +34,24 @@ import torch.nn.functional as F
 from torchvision import transforms
 
 from src.data import NEU_CLASSES
-from src.eval import load_model_checkpoint
-from src.factory_api import TAU_GATE, LineInspector, add_predict_route
-# Backward-compatibility shim for gradio 4.44.1 under huggingface_hub >= 1.0.0
-try:
-    import huggingface_hub
-    if not hasattr(huggingface_hub, "HfFolder"):
-        class _HfFolderShim:
-            @staticmethod
-            def get_token():
-                return getattr(huggingface_hub, "get_token", lambda: None)()
-            @staticmethod
-            def save_token(token):
-                pass
-            @staticmethod
-            def delete_token():
-                pass
-        huggingface_hub.HfFolder = _HfFolderShim
-except Exception:
-    pass
+from src.eval import load_model_checkpoint, load_s2_temperature
+from src.factory_api import LineInspector, add_predict_route, load_tau_gate
+from src.second_opinion import ClipSecondOpinion
 
 import gradio as gr
 from fastapi import FastAPI
 from fastapi.responses import FileResponse
 
+logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[1]
+TAU_GATE = load_tau_gate(ROOT)
 
 S1_PROBE_PATTERN = "checkpoints/s1_simclr_probe_{fraction}pct.pt"
 S1_SCRATCH_PATTERN = "checkpoints/s1_scratch_{fraction}pct.pt"
 
 EWC_STRATEGIES = {
     "EWC régularisé (paramètre λ)": None,
-    "EWC + Replay mémoire (λ = 10)": "ewc_replay",
+    "EWC + Replay mémoire": "ewc_replay",
     "Replay d'expérience seul": "replay",
     "Ajustement naïf (sans mémoire)": "naive",
 }
@@ -70,7 +59,8 @@ STRATEGY_TITLES = {"naive": "Sans protection", "ewc_replay": "EWC + rejeu", "rep
 EWC_LAMBDAS = [0.1, 1.0, 10.0, 100.0]
 
 # Loading CLIP changes how PyTorch creates weights for every thread, so models load one at a time.
-MODEL_LOCK = threading.Lock()
+# RLock allows LineInspector.inspect() and get_auditor() to share the same lock without deadlocking.
+MODEL_LOCK = threading.RLock()
 
 # Test images (seed 42), chosen because S2 is right on them, FGSM at 0.03 fools it, and S3 holds.
 SAMPLE_IMAGES = [
@@ -82,6 +72,8 @@ SAMPLE_IMAGES = [
     if (ROOT / f"data/NEU-CLS/{name}.jpg").exists()
 ]
 FIRST_IMAGE = SAMPLE_IMAGES[-1][0] if SAMPLE_IMAGES else None
+# Test image on which S2 hesitates and is wrong, while CLIP is right.
+HARD_CASE = [[str(path)] for path in [ROOT / "data/NEU-CLS/pitted_surface/pitted_surface_1.jpg"] if path.exists()]
 
 
 # ---------------------------------------------------------------------------
@@ -237,17 +229,11 @@ footer { display: none !important; }
 .tv-note { margin-top: 8px; font-size: 12.5px; line-height: 1.5; color: var(--tv-muted); }
 
 /* Example images carry the true class */
-.gradio-container .gallery:not(.container) { display: grid !important; grid-template-columns: repeat(6, 1fr); gap: 8px !important; }
+.gradio-container .gallery:not(.container) { display: grid !important; grid-template-columns: repeat(auto-fit, minmax(50px, 1fr)); gap: 8px !important; }
 .gradio-container .gallery-item > * { display: block !important; width: 100% !important; height: auto !important; aspect-ratio: 1; }
 .gradio-container .gallery-item img { width: 100% !important; height: 100% !important; object-fit: cover; }
 .gradio-container .gallery-item { position: relative; padding-bottom: 19px !important; border: 0 !important; background: transparent !important; overflow: visible !important; }
 .gradio-container .gallery-item::after { position: absolute; left: 0; bottom: 0; font: 10.5px var(--tv-sans); color: var(--tv-muted); white-space: nowrap; }
-.gradio-container .gallery-item:nth-child(1)::after { content: "crazing"; }
-.gradio-container .gallery-item:nth-child(2)::after { content: "inclusion"; }
-.gradio-container .gallery-item:nth-child(3)::after { content: "patches"; }
-.gradio-container .gallery-item:nth-child(4)::after { content: "pitted_surf."; }
-.gradio-container .gallery-item:nth-child(5)::after { content: "rolled-in"; }
-.gradio-container .gallery-item:nth-child(6)::after { content: "scratches"; }
 
 /* Tables written in Markdown */
 .gradio-container .tv-metrics { padding: 14px 18px !important; }
@@ -257,12 +243,14 @@ footer { display: none !important; }
 .gradio-container .tv-metrics thead { display: none; }
 
 /* The two verdicts, side by side */
+.tv-truth { margin-bottom: 12px; padding: 10px 16px; border: 1px solid var(--tv-border); border-radius: 6px; background: var(--tv-surface); font-size: 15px; }
 .tv-verdicts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .tv-verdict { background: var(--tv-surface); border: 1px solid var(--tv-border); border-radius: 6px; padding: 14px 16px; }
 .tv-verdict.shown { border-color: #715034; }
 .tv-verdict .tv-value { font-size: 23px; margin: 3px 0 9px; }
 .tv-verdict .tv-value small { margin-left: 8px; font-size: 15px; font-weight: 560; letter-spacing: 0; color: var(--tv-muted); }
 .tv-verdict p { margin: 7px 0 0 !important; font-size: 12.5px; color: var(--tv-muted); }
+.tv-clip { margin-top: 10px; padding: 9px 11px; border: 1px solid #3f6f96; border-radius: 4px; background: #16242f; color: #9fd3ff; font-size: 14px; }
 
 /* Tab 5: the 3D line */
 .tv-dispatch-panel { padding: 14px 0 6px; }
@@ -359,6 +347,11 @@ def _read_json(path: Union[str, Path]) -> Dict[str, Any]:
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
+def _read_json_safe(path: Union[str, Path]) -> Dict[str, Any]:
+    """Empty when the file is missing, so the app still opens before the experiments have run."""
+    return _read_json(path) if Path(path).exists() else {}
+
+
 def _to_pil(value: Union[Image.Image, np.ndarray, torch.Tensor, None]) -> Optional[Image.Image]:
     if value is None:
         return None
@@ -424,9 +417,9 @@ def _probabilities(model: torch.nn.Module, image: torch.Tensor) -> Tuple[str, Di
 
 
 def _effective_metrics(metrics: Dict[str, Any]) -> Dict[str, Any]:
-    """Uses calibrated metrics only when the no-harm guard accepted the fit."""
+    """Uses calibrated metrics only when the no-harm guard explicitly accepted the fit."""
     calibrated = metrics.get("calibrated") or {}
-    if calibrated.get("calibration_accepted", True):
+    if calibrated.get("calibration_accepted", False):
         merged = dict(metrics)
         for key in ("acc", "macro_f1", "ece", "nll", "brier", "temperature"):
             if calibrated.get(key) is not None:
@@ -463,7 +456,8 @@ def _bar_figure(labels: List[str], values: List[float], title: str, ylabel: str 
     bars = ax.bar(labels, values, color=colors[: len(labels)], width=0.48)
     ax.set_title(title, fontweight="bold", fontsize=10, pad=10)
     ax.set_ylabel(ylabel)
-    ax.set_ylim(0, 115 if ylabel == "%" else max(values) * 1.18)
+    upper = 115 if ylabel == "%" else max(max(values, default=0.0) * 1.18, 1.0)
+    ax.set_ylim(0, upper)
     for bar, value in zip(bars, values):
         ax.text(
             bar.get_x() + bar.get_width() / 2,
@@ -495,11 +489,17 @@ class ClipAttentionTab:
         self.current_prompt: Optional[str] = None
         self.s0 = _read_json(root / "results/s0_clip.json") if (root / "results/s0_clip.json").exists() else {}
 
-    def _ensure_model(self, prompt: str) -> None:
-        from src.clip_attn import build_text_embeddings_for_prompts, load_clip
+    def get_model(self):
+        from src.clip_attn import load_clip
 
         if self.model is None:
             self.model, self.processor = load_clip(device=self.device)
+        return self.model
+
+    def _ensure_model(self, prompt: str) -> None:
+        from src.clip_attn import build_text_embeddings_for_prompts
+
+        self.get_model()
         if self.text_features is None or prompt != self.current_prompt:
             self.text_features = build_text_embeddings_for_prompts(
                 self.model,
@@ -510,30 +510,30 @@ class ClipAttentionTab:
             )
             self.current_prompt = prompt
 
-    def analyze(self, image, prompt: str) -> Tuple[Optional[Image.Image], Optional[Dict[str, float]], str]:
+    def analyze(
+        self, image, prompt: str, layer: int = 0, head: int = 0
+    ) -> Tuple[Optional[Image.Image], Optional[Dict[str, float]], str]:
+        """``layer`` and ``head`` go from 1 to 12; 0 means the average."""
         if image is None:
             return None, None, "Choisissez ou glissez une image pour lancer l'analyse."
         try:
-            from src.clip_attn import extract_cls_patch_attention, extract_tensor_features
+            from src.clip_attn import _normalize_clip_images, extract_cls_patch_attention, extract_tensor_features
 
-            with MODEL_LOCK:
-                self._ensure_model(prompt)
             pil = _to_pil(image).resize((224, 224), Image.BICUBIC)
             tensor = transforms.ToTensor()(pil).unsqueeze(0).to(self.device)
 
-            attention = extract_cls_patch_attention(
-                self.model, tensor, layer_idx=None, device=self.device
-            )[0].mean(axis=0)
-            overlay = _overlay_heatmap(pil, attention, alpha=0.45, colormap="jet")
+            with MODEL_LOCK:
+                self._ensure_model(prompt)
+                layers = extract_cls_patch_attention(self.model, tensor, layer_idx=None, head_idx=head - 1 if head else None)[0]
+                with torch.no_grad():
+                    raw = self.model.get_image_features(_normalize_clip_images(tensor))
+                    features = extract_tensor_features(raw)
+                    features = features / features.norm(dim=-1, keepdim=True)
+                    logits = self.model.logit_scale.exp() * features @ self.text_features.t()
+                    probs = F.softmax(logits, dim=1).squeeze(0).cpu()
 
-            mean = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=self.device).view(1, 3, 1, 1)
-            std = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=self.device).view(1, 3, 1, 1)
-            with torch.no_grad():
-                raw = self.model.get_image_features((tensor - mean) / std)
-                features = extract_tensor_features(raw)
-                features = features / features.norm(dim=-1, keepdim=True)
-                logits = self.model.logit_scale.exp() * features @ self.text_features.t()
-                probs = F.softmax(logits, dim=1).squeeze(0).cpu()
+            attention = layers[layer - 1] if layer else layers.mean(axis=0)
+            overlay = _overlay_heatmap(pil, attention, alpha=0.45, colormap="jet")
 
             scores = {
                 name: round(float(probs[i].item()), 4) for i, name in enumerate(NEU_CLASSES)
@@ -554,7 +554,9 @@ class ClipAttentionTab:
             )
             return overlay, scores, note
         except Exception as exc:  # pragma: no cover
-            return None, None, f"Initialisation CLIP indisponible dans cet environnement ({type(exc).__name__}: {exc}). Métriques de référence dans `results/s0_clip.json`."
+            safe_type = html.escape(type(exc).__name__)
+            safe_msg = html.escape(str(exc))
+            return None, None, f"Initialisation CLIP indisponible dans cet environnement ({safe_type}: {safe_msg}). Métriques de référence dans `results/s0_clip.json`."
 
 
 # ---------------------------------------------------------------------------
@@ -565,66 +567,64 @@ class SimCLRTab:
     def __init__(self, root: Path):
         self.root = root
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.data = _read_json(root / "results/s1_simclr.json")
-        checkpoint_metrics_path = root / "results/s1_checkpoint_metrics.json"
-        self.checkpoint_metrics = (
-            _read_json(checkpoint_metrics_path) if checkpoint_metrics_path.exists() else {}
-        )
+        self.data = _read_json_safe(root / "results/s1_simclr.json")
         # Same CNN trained for 200 steps: 15 epochs on 12 images are only 15 steps.
-        check_path = root / "results/s1_scratch_check.json"
-        budgets = _read_json(check_path)["budgets"] if check_path.exists() else {}
-        self.control = {k: v["scratch_accuracy"]["42"] for k, v in budgets.items()}
+        budgets = _read_json_safe(root / "results/s1_scratch_check.json").get("budgets", {})
+        self.control = {
+            k: v["scratch_accuracy"]["42"]
+            for k, v in budgets.items()
+            if isinstance(v, dict) and "42" in (v.get("scratch_accuracy") or {})
+        }
         self.models: Dict[str, torch.nn.Module] = {}
         self.choices = self._build_choices()
 
-    def _display_acc(self, fraction: str, method: str, fallback: float) -> float:
-        """Uses the re-evaluated checkpoint accuracy when available."""
-        record = (
-            self.checkpoint_metrics.get("checkpoints", {})
-            .get(fraction, {})
-            .get(method, {})
-        )
-        value = record.get("acc")
-        return float(value) if value is not None else float(fallback)
-
     def _build_choices(self) -> Dict[str, str]:
         choices: Dict[str, str] = {}
-        simclr = self.data["simclr"]["label_fractions"]
-        scratch = self.data["supervised_from_scratch"]["label_fractions"]
+        simclr = (self.data.get("simclr") or {}).get("label_fractions", {})
+        scratch = (self.data.get("supervised_from_scratch") or {}).get("label_fractions", {})
         for fraction in ("1pct", "5pct", "10pct", "100pct"):
             if fraction not in simclr:
                 continue
             path = self.root / S1_PROBE_PATTERN.format(fraction=fraction.replace("pct", ""))
-            acc = self._display_acc(fraction, "probe", simclr[fraction]["acc"])
+            acc = simclr[fraction]["acc"]
             share = fraction.replace("pct", " %")
             label = f"SimCLR, {share} des étiquettes : {acc * 100:.2f} %"
             if path.exists():
                 choices[label] = str(path)
             if fraction in scratch:
                 scratch_path = self.root / S1_SCRATCH_PATTERN.format(fraction=fraction.replace("pct", ""))
-                scratch_acc = self._display_acc(fraction, "scratch", scratch[fraction]["acc"])
+                scratch_acc = scratch[fraction]["acc"]
                 label_s = f"CNN depuis zéro, {share} des étiquettes : {scratch_acc * 100:.2f} %"
                 if scratch_path.exists():
                     choices[label_s] = str(scratch_path)
         return choices
 
     def label_efficiency_figure(self) -> plt.Figure:
-        keys = [k for k in ("1pct", "5pct", "10pct", "100pct") if k in self.data["simclr"]["label_fractions"]]
-        xs = [int(k.replace("pct", "")) for k in keys]
-        sim = [self.data["simclr"]["label_fractions"][k]["acc"] * 100 for k in keys]
-        scratch_data = self.data["supervised_from_scratch"]["label_fractions"]
-        scratch = [scratch_data[k]["acc"] * 100 for k in keys]
+        simclr_data = (self.data.get("simclr") or {}).get("label_fractions", {})
+        scratch_data = (self.data.get("supervised_from_scratch") or {}).get("label_fractions", {})
+        keys = [k for k in ("1pct", "5pct", "10pct", "100pct") if k in simclr_data and k in scratch_data]
 
         fig, axes = plt.subplots(1, 2, figsize=(9.6, 3.4), dpi=140, facecolor=SURFACE)
         for ax in axes:
             _style_axes(ax)
+        if not keys:
+            axes[0].set_title("Données SimCLR indisponibles", fontweight="bold", fontsize=11, pad=10)
+            axes[1].set_title("Données de calibration indisponibles", fontweight="bold", fontsize=11, pad=10)
+            fig.tight_layout()
+            return fig
+
+        xs = [int(k.replace("pct", "")) for k in keys]
+        sim = [simclr_data[k]["acc"] * 100 for k in keys]
+        scratch = [scratch_data[k]["acc"] * 100 for k in keys]
 
         # Subplot 1: Accuracy
         axes[0].plot(xs, sim, marker="o", linewidth=2.5, markersize=6, color=AMBER, label="SimCLR + sonde")
         axes[0].plot(xs, scratch, marker="s", linewidth=2.5, markersize=6, color=STEEL_BLUE, label="CNN depuis zéro, 15 époques")
-        if self.control:
-            ys = [self.control[k] * 100 for k in ("1pct", "5pct")]
-            axes[0].plot([1, 5], ys, marker="D", linewidth=2.5, markersize=6, color=MINT, label="CNN depuis zéro, 200 pas")
+        ctrl_keys = [k for k in ("1pct", "5pct") if k in self.control]
+        if ctrl_keys:
+            ctrl_xs = [int(k.replace("pct", "")) for k in ctrl_keys]
+            ys = [self.control[k] * 100 for k in ctrl_keys]
+            axes[0].plot(ctrl_xs, ys, marker="D", linewidth=2.5, markersize=6, color=MINT, label="CNN depuis zéro, 200 pas")
         axes[0].set_xscale("log")
         axes[0].set_xticks(xs)
         axes[0].set_xticklabels([f"{x}%" for x in xs])
@@ -635,17 +635,9 @@ class SimCLRTab:
         for text in leg1.get_texts():
             text.set_color(INK)
 
-        # Subplot 2: ECE Calibration
-        sim_ece = [
-            (self.data["simclr"]["label_fractions"][k].get("calibrated") or {}).get(
-                "ece", self.data["simclr"]["label_fractions"][k]["ece"]
-            )
-            for k in keys
-        ]
-        scratch_ece = [
-            (scratch_data[k].get("calibrated") or {}).get("ece", scratch_data[k]["ece"])
-            for k in keys
-        ]
+        # Subplot 2: ECE Calibration (respects calibration_accepted via _effective_metrics)
+        sim_ece = [_effective_metrics(simclr_data[k])["ece"] for k in keys]
+        scratch_ece = [_effective_metrics(scratch_data[k])["ece"] for k in keys]
         axes[1].plot(xs, sim_ece, marker="o", linewidth=2.5, markersize=6, color=AMBER, label="SimCLR + sonde")
         axes[1].plot(xs, scratch_ece, marker="s", linewidth=2.5, markersize=6, color=STEEL_BLUE, label="CNN depuis zéro, 15 époques")
         axes[1].set_xscale("log")
@@ -675,8 +667,8 @@ class SimCLRTab:
 
         detail = (
             '<div class="tv-card"><div class="tv-card-header">Résultat</div><div class="tv-grid">'
-            + _cell("Défaut prédit", pred)
-            + _cell("Modèle chargé", Path(path).name, "mono")
+            + _cell("Défaut prédit", html.escape(pred))
+            + _cell("Modèle chargé", html.escape(Path(path).name), "mono")
             + "</div></div>"
         )
         return probs, detail
@@ -690,31 +682,36 @@ class EWCTab:
     def __init__(self, root: Path):
         self.root = root
         self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.data = _read_json(root / "results/s4_ewc.json")
-        self.strategies = self.data["strategies"]
+        self.data = _read_json_safe(root / "results/s4_ewc.json")
+        self.strategies = self.data.get("strategies", {})
         self.models: Dict[str, torch.nn.Module] = {}
 
     def resolve(self, strategy_label: str, lambda_index: int) -> Tuple[str, Dict[str, Any], str]:
+        if not self.strategies:
+            return "unavailable", {}, "Données S4 indisponibles"
         lambda_value = EWC_LAMBDAS[int(round(lambda_index))]
         if strategy_label == "EWC régularisé (paramètre λ)":
             key = f"ewc_lambda_{lambda_value:g}"
             title = f"EWC, λ = {lambda_value:g}"
         else:
-            key = EWC_STRATEGIES[strategy_label]
-            title = STRATEGY_TITLES[key]
-        if key is None or key not in self.strategies:
-            key = "ewc_replay"
-            title = STRATEGY_TITLES[key]
+            key = EWC_STRATEGIES.get(strategy_label)
+            title = STRATEGY_TITLES.get(key, str(key))
         strategy = self.strategies[key]
+        if key == "ewc_replay":
+            title += f" (λ = {strategy['ewc_lambda']:g})"
         return key, strategy, title
 
     def metrics_markdown(self, strategy_label: str, lambda_index: int) -> str:
-        key, strategy, title = self.resolve(strategy_label, lambda_index)
+        _, strategy, title = self.resolve(strategy_label, lambda_index)
+        if not strategy:
+            return "Données S4 indisponibles (`results/s4_ewc.json`)."
         metrics = strategy["metrics"]
         return _metric_markdown(metrics, title)
 
     def bar_figure(self, strategy_label: str, lambda_index: int) -> plt.Figure:
         _, strategy, title = self.resolve(strategy_label, lambda_index)
+        if not strategy:
+            return _bar_figure(["Anciennes classes", "Nouvelles classes", "Les six"], [0.0, 0.0, 0.0], title)
         metrics = strategy["metrics"]
         return _bar_figure(
             ["Anciennes classes", "Nouvelles classes", "Les six"],
@@ -766,7 +763,7 @@ class EWCTab:
 
         detail = (
             '<div class="tv-card"><div class="tv-card-header">Résultat</div><div class="tv-grid">'
-            + _cell("Défaut prédit", pred)
+            + _cell("Défaut prédit", html.escape(pred))
             + _cell("Classes 1 à 3 (test)", f"{metrics['old_acc'] * 100:.2f} %", "tv-good")
             + _cell("Classes 4 à 6 (test)", f"{metrics['new_acc'] * 100:.2f} %", "tv-blue")
             + _cell("Oubli", f"{metrics['forgetting'] * 100:.2f} %", "tv-warn")
@@ -781,26 +778,34 @@ class EWCTab:
 
 def _overview_rows(root: Path) -> List[Tuple[str, float, float, float, str]]:
     """Accuracy, ECE and FGSM accuracy of each stage, read from the result files."""
-    stages = {r["stage"]: r for r in _read_json(root / "results/cross_effects_table.json")["rows"]}
-    replay = _read_json(root / "results/s4_ewc.json")["strategies"]["replay"]["metrics"]
-    replay = {**_effective_metrics(replay), "rob_acc_003": replay["rob_acc_003"]}
-    defended = {
-        **stages["S3_CNN_Adversarial_Defense"],
-        "ece": _read_json(root / "results/q3/audit.json")["models"]["S3_CNN_Adv"]["calibrated"]["ece"],
-    }
+    cross_effects = _read_json_safe(root / "results/cross_effects_table.json")
+    s4 = _read_json_safe(root / "results/s4_ewc.json")
+    audit = _read_json_safe(root / "results/q3/audit.json")
+    stages = {r["stage"]: r for r in cross_effects.get("rows", []) if "stage" in r}
+    replay_raw = ((s4.get("strategies") or {}).get("replay") or {}).get("metrics")
+    defended_ece = (
+        ((audit.get("models") or {}).get("S3_CNN_Adv") or {}).get("calibrated") or {}
+    ).get("ece")
+    required = ("S0_CLIP_LinearProbe", "S1_SimCLR", "S2_CNN_Base_Calibrated", "S3_CNN_Adversarial_Defense", "S4_EWC_Continual")
+    if not all(k in stages for k in required) or replay_raw is None or defended_ece is None:
+        return []
+    replay = {**_effective_metrics(replay_raw), "rob_acc_003": replay_raw["rob_acc_003"]}
+    defended = {**stages["S3_CNN_Adversarial_Defense"], "ece": defended_ece}
     names = [
         ("S0  CLIP + sonde linéaire", stages["S0_CLIP_LinearProbe"], "Précis, mais lent et fragile"),
-        ("S1  SimCLR + sonde", stages["S1_SimCLR"], "Au niveau du CNN, pas au-dessus"),
+        ("S1  SimCLR + sonde", stages["S1_SimCLR"], "Utile surtout avec très peu d'étiquettes"),
         ("S2  CNN standard", stages["S2_CNN_Base_Calibrated"], "Le modèle principal"),
         ("S3  CNN défendu", defended, "Résiste à FGSM, perd 4 points"),
-        ("S4  Rejeu seul", replay, "Apprend 3 classes de plus, ne résiste à rien"),
-        ("S4  EWC + rejeu", stages["S4_EWC_Continual"], "EWC gêne les nouvelles classes"),
+        ("S4  Rejeu seul", replay, "Apprend 3 classes de plus, reste fragile"),
+        ("S4  EWC + rejeu", stages["S4_EWC_Continual"], "EWC n'apporte rien de plus que le rejeu"),
     ]
     return [(name, m["acc"], m["ece"], m["rob_acc_003"], text) for name, m, text in names]
 
 
 def _overview_table(root: Path) -> str:
     rows = _overview_rows(root)
+    if not rows:
+        return '<div class="tv-card"><div class="tv-card-header">Résultats indisponibles</div><p class="tv-note">Vérifiez la présence des fichiers JSON dans <code>results/</code>.</p></div>'
     best = [max(r[1] for r in rows), min(r[2] for r in rows), max(r[3] for r in rows)]
     worst = [min(r[1] for r in rows), max(r[2] for r in rows), min(r[3] for r in rows)]
 
@@ -818,7 +823,7 @@ def _overview_table(root: Path) -> str:
         '<table class="tv-table"><thead><tr><th>Modèle</th><th>Exactitude</th><th>Erreur de calibration (ECE)</th>'
         f"<th>Sous attaque FGSM</th><th>À retenir</th></tr></thead><tbody>{body}</tbody></table>"
         '<div class="tv-note">Vert : meilleure valeur. Orange : moins bonne. Au hasard : 16.67 %. '
-        "ECE après calibration, sauf EWC + rejeu (calibration refusée).</div></div>"
+        "ECE après calibration, ou brute si la calibration n'améliore rien.</div></div>"
     )
 
 
@@ -830,31 +835,69 @@ def build_demo(root: Union[str, Path] = ROOT):
     clip_tab = ClipAttentionTab(root)
     simclr_tab = SimCLRTab(root)
     ewc_tab = EWCTab(root)
+    s2_temp = load_s2_temperature(root)
+    tau_gate = load_tau_gate(root)
+    clip_expert = ClipSecondOpinion(root, clip_provider=clip_tab.get_model)
     auditor_holder: Dict[str, Any] = {}
+    last_ewc_fig: Dict[str, Optional[plt.Figure]] = {"fig": None}
+
+    # Build CSS captions strictly from the images actually present in SAMPLE_IMAGES.
+    short_labels = {
+        "crazing": "crazing",
+        "inclusion": "inclusion",
+        "patches": "patches",
+        "pitted_surface": "pitted_surf.",
+        "rolled-in_scale": "rolled-in",
+        "scratches": "scratches",
+    }
+    sample_caption_css = "\n".join(
+        f'.gradio-container .gallery-item:nth-child({idx})::after {{ content: "{short_labels.get(cls, cls)}"; }}'
+        for idx, row in enumerate(SAMPLE_IMAGES, start=1)
+        for cls in (Path(row[0]).parent.name,)
+    )
+    sample_caption_css += f'\n.gradio-container .gallery-item:nth-child({len(SAMPLE_IMAGES) + 1})::after {{ content: "pitted_surf.\\A CNN hésite"; white-space: pre; bottom: -13px; }}'
+    app_css = f"{CUSTOM_CSS}\n{sample_caption_css}" if sample_caption_css else CUSTOM_CSS
+
+    # Gradio passes the pixels, not the file name, so the test images are recognised by their pixels.
+    true_classes = {_to_pil(Image.open(path)).tobytes(): Path(path).parent.name for (path,) in SAMPLE_IMAGES + HARD_CASE}
 
     def get_auditor():
         with MODEL_LOCK:
             if "auditor" not in auditor_holder:
                 from src.gradio_tab3 import TrustVisionTab3Auditor
 
-                auditor_holder["auditor"] = TrustVisionTab3Auditor(
-                    base_checkpoint=str(root / "checkpoints/cnn_base_seed42.pt"),
-                    adv_checkpoint=str(root / "checkpoints/cnn_adv_seed42.pt"),
-                    device=torch.device("cuda" if torch.cuda.is_available() else "cpu"),
-                )
+                auditor_holder["auditor"] = TrustVisionTab3Auditor(root=root)
         return auditor_holder["auditor"]
 
-    def verdict(result: Dict[str, Any], name: str, shown: bool) -> str:
+    def make_shared_inspector() -> LineInspector:
+        return LineInspector(root=root, auditor_provider=get_auditor, lock=MODEL_LOCK, second_opinion=clip_expert)
+
+    def ask_clip(image: Image.Image, cnn_class: str) -> str:
+        try:
+            with MODEL_LOCK:
+                opinion = clip_expert.predict(image)
+        except OSError:
+            return "<p>Avis de CLIP indisponible.</p>"
+        agreement = "d'accord avec le CNN" if opinion["predicted_class"] == cnn_class else "pas d'accord avec le CNN"
+        return (
+            f'<div class="tv-clip"><div class="tv-key">Deuxième avis : CLIP, {agreement}</div>'
+            f'<b>{html.escape(opinion["predicted_class"])}</b> ({opinion["confidence"] * 100:.2f} %)</div>'
+        )
+
+    def verdict(result: Dict[str, Any], name: str, shown: bool, image: Optional[Image.Image] = None) -> str:
         confidence = result["confidence"]
+        confidence_raw = float(result.get("confidence_raw", confidence))
         if result.get("is_ood"):
             decision = '<span class="tv-pill bad">OPÉRATEUR</span><p>Le filtre juge l\'image anormale.</p>'
-        elif confidence >= TAU_GATE:
-            decision = f'<span class="tv-pill good">TRI AUTOMATIQUE</span><p>Confiance au-dessus du seuil de {TAU_GATE * 100:.2f} %.</p>'
+        elif confidence_raw >= tau_gate:
+            decision = f'<span class="tv-pill good">TRI AUTOMATIQUE</span><p>Confiance au-dessus du seuil de {tau_gate * 100:.2f} %.</p>'
         else:
-            decision = f'<span class="tv-pill warn">OPÉRATEUR</span><p>Confiance sous le seuil de {TAU_GATE * 100:.2f} %.</p>'
+            decision = f'<span class="tv-pill warn">OPÉRATEUR</span><p>Le modèle hésite : confiance sous le seuil de {tau_gate * 100:.2f} %.</p>'
+            if image is not None:
+                decision += ask_clip(image, result["predicted_class"])
         return (
-            f'<div class="tv-verdict{" shown" if shown else ""}"><div class="tv-key">{name}</div>'
-            f'<div class="tv-value">{result["predicted_class"]}<small>{confidence * 100:.2f} %</small></div>{decision}</div>'
+            f'<div class="tv-verdict{" shown" if shown else ""}"><div class="tv-key">{html.escape(name)}</div>'
+            f'<div class="tv-value">{html.escape(str(result["predicted_class"]))}<small>{confidence * 100:.2f} %</small></div>{decision}</div>'
         )
 
     def run_tab3(image, model_type, temperature, epsilon):
@@ -862,46 +905,121 @@ def build_demo(root: Union[str, Path] = ROOT):
             return "Choisissez une image pour lancer l'analyse.", None, None, None, None
         try:
             base = _to_pil(image)
-            results = {
-                key: get_auditor().audit(
-                    base, temperature=float(temperature), epsilon=float(epsilon), model_type=key, include_ig=key == model_type
-                )
-                for key in ("base", "adv")
-            }
+            auditor = get_auditor()
+            with MODEL_LOCK:
+                results = {
+                    key: auditor.audit(
+                        base,
+                        temperature=float(temperature),
+                        epsilon=float(epsilon),
+                        model_type=key,
+                        include_ig=(key == model_type),
+                    )
+                    for key in ("base", "adv")
+                }
             shown = results[model_type]
             seen = _to_pil(shown["perturbed_image"])
+            true_class = true_classes.get(base.tobytes(), "inconnue (image importée)")
             cards = "".join(
-                verdict(results[key], name, key == model_type)
+                # CLIP advises on the line model (S2), on the image as photographed.
+                verdict(results[key], name, key == model_type, base if key == "base" and epsilon == 0 else None)
                 for key, name in (("base", "CNN standard (S2)"), ("adv", "CNN défendu (S3)"))
             )
+            ig_overlay = (
+                _overlay_heatmap(base, shown["integrated_gradients_map"], alpha=0.45, colormap="magma")
+                if shown.get("integrated_gradients_map") is not None
+                else None
+            )
             return (
-                f'<div class="tv-verdicts">{cards}</div>',
+                f'<div class="tv-truth">Vraie classe de l\'image : <b>{true_class}</b></div><div class="tv-verdicts">{cards}</div>',
                 seen.resize((288, 288), Image.NEAREST),
                 _overlay_heatmap(base, shown["grad_cam_map"], alpha=0.45, colormap="jet"),
-                _overlay_heatmap(base, shown["integrated_gradients_map"], alpha=0.45, colormap="magma"),
+                ig_overlay,
                 shown["class_probabilities"],
             )
         except Exception as exc:
-            return f"L'analyse a échoué ({type(exc).__name__}: {exc}).", None, None, None, None
+            safe_type = html.escape(type(exc).__name__)
+            safe_msg = html.escape(str(exc))
+            return f"L'analyse a échoué ({safe_type}: {safe_msg}).", None, None, None, None
 
-    def image_input(first: Optional[str] = FIRST_IMAGE) -> gr.Image:
+    def image_input(first: Optional[str] = FIRST_IMAGE, examples: List[List[str]] = SAMPLE_IMAGES) -> gr.Image:
         image = gr.Image(value=first, type="pil", label="Image à analyser", height=210, sources=["upload", "clipboard"])
-        if SAMPLE_IMAGES:
-            gr.Examples(examples=SAMPLE_IMAGES, inputs=image, label="Images de test, avec leur vraie classe")
+        if examples:
+            gr.Examples(examples=examples, inputs=image, label="Images de test, avec leur vraie classe")
         return image
 
-    def live(components, fn, inputs, outputs) -> None:
-        """Runs fn when the page opens and whenever one of the components changes."""
+    def bind_tab_lazy(tab_comp, components, fn, inputs, outputs) -> None:
+        """Runs fn when a tab is first opened (not at initial '/' load) and on every input change."""
+        loaded = gr.State(False)
+        in_list = list(inputs) if isinstance(inputs, (list, tuple)) else [inputs]
+        out_list = list(outputs) if isinstance(outputs, (list, tuple)) else [outputs]
+
+        def _load_once(already_loaded: bool, *args):
+            if already_loaded:
+                return (True, *(gr.update() for _ in out_list))
+            result = fn(*args)
+            if len(out_list) == 1:
+                return (True, result)
+            return (True, *result)
+
+        tab_comp.select(_load_once, inputs=[loaded, *in_list], outputs=[loaded, *out_list], show_progress="minimal")
         gr.on(
-            [demo.load, *(c.change for c in components)],
-            fn, inputs=inputs, outputs=outputs, trigger_mode="always_last", show_progress="minimal",
+            [c.change for c in components],
+            fn, inputs=in_list, outputs=out_list, trigger_mode="always_last", show_progress="minimal",
+        )
+
+    def render_ewc_panel(strategy: str, index: int):
+        prev_fig = last_ewc_fig["fig"]
+        if prev_fig is not None:
+            plt.close(prev_fig)
+        fig = ewc_tab.bar_figure(strategy, index)
+        last_ewc_fig["fig"] = fig
+        return ewc_tab.metrics_markdown(strategy, index), fig
+
+    def _overview_cards_data() -> List[Tuple[str, str, str, str, str, str]]:
+        s0 = clip_tab.s0
+        s0_probe = (((s0.get("theme4_linear_probe") or {}).get("calibrated") or {}).get("accuracy"))
+        s0_zs = (((s0.get("theme4_zero_shot") or {}).get("selected_test_metrics") or {}).get("accuracy"))
+        s1_check = _read_json_safe(root / "results/s1_scratch_check.json").get("budgets", {}).get("1pct", {})
+        s1_sim = (s1_check.get("simclr_published") or {}).get("mean")
+        s1_scr = (s1_check.get("scratch") or {}).get("mean")
+        s2_cal = _read_json_safe(root / "results/s2_calibration.json").get("temperature_scaling", {})
+        s2_acc = (s2_cal.get("calibrated_test_metrics") or {}).get("accuracy")
+        s2_ece = (s2_cal.get("calibrated_test_metrics") or {}).get("ece")
+        cross_rows = {r["stage"]: r for r in _read_json_safe(root / "results/cross_effects_table.json").get("rows", []) if "stage" in r}
+        s2_fgsm = (cross_rows.get("S2_CNN_Base_Calibrated") or {}).get("rob_acc_003")
+        s3_fgsm = (cross_rows.get("S3_CNN_Adversarial_Defense") or {}).get("rob_acc_003")
+        q3_seed42 = _read_json_safe(root / "results/q3/strong_attack.json").get("splits", {}).get("42", {})
+        s3_pgd = q3_seed42.get("S3", {}).get("pgd10_0.03", {}).get("accuracy")
+        s4_strats = _read_json_safe(root / "results/s4_ewc.json").get("strategies", {})
+        s4_replay = ((s4_strats.get("replay") or {}).get("metrics") or {}).get("acc")
+        s4_ewc_r = ((s4_strats.get("ewc_replay") or {}).get("metrics") or {}).get("acc")
+
+        def _pct(value: Optional[float]) -> str:
+            return "n/d" if value is None else f"{value * 100:.2f} %"
+
+        ece_text = "n/d" if s2_ece is None else f"{s2_ece:.4f}"
+        return [
+            ("S0", "CLIP", _pct(s0_probe), f"avec une sonde linéaire, contre {_pct(s0_zs)} à partir de phrases. Donne un deuxième avis quand le CNN hésite", "clip", "Tester des phrases"),
+            ("S1", "SimCLR", _pct(s1_sim), f"avec 12 images étiquetées. Un CNN entraîné assez longtemps : {_pct(s1_scr)}", "simclr", "Voir les courbes"),
+            ("S2", "CNN calibré", _pct(s2_acc), f"avec 390 438 paramètres. Erreur de calibration (ECE) : {ece_text}", "confiance", "Analyser une image"),
+            ("S3", "CNN défendu", _pct(s3_fgsm), f"sous attaque FGSM, contre {_pct(s2_fgsm)} sans défense. Face à PGD : {_pct(s3_pgd)}", "confiance", "Lancer l'attaque"),
+            ("S4", "3 → 6 classes", _pct(s4_replay), f"en gardant 40 images par ancienne classe. Avec EWC en plus : {_pct(s4_ewc_r)}", "continu", "Comparer"),
+        ]
+
+    line_gate = _read_json_safe(root / "results/line_gate_summary.json")
+    gate_text = "n/d"
+    if line_gate:
+        gate_text = (
+            f"{line_gate['coverage'] * 100:.1f} % des images de test triées seules, dont "
+            f"{line_gate['model_errors_sorted_automatically']} des {line_gate['model_errors']} erreurs du modèle"
         )
 
     device_name = "GPU" if torch.cuda.is_available() else "CPU"
     with gr.Blocks(
         title="TrustVision | Console d'inspection",
         theme=_build_theme(),
-        css=CUSTOM_CSS,
+        css=app_css,
         js="() => { document.body.classList.add('dark'); }",
     ) as demo:
         gr.HTML(
@@ -931,13 +1049,7 @@ def build_demo(root: Union[str, Path] = ROOT):
                     ),
                     elem_classes="tv-plain",
                 )
-                steps = [
-                    ("S0", "CLIP", "99.44 %", "avec une sonde linéaire, contre 25.56 % à partir de phrases", "clip", "Tester des phrases"),
-                    ("S1", "SimCLR", "73.24 %", "avec 12 images étiquetées. Un CNN assez entraîné fait aussi bien : 73.70 %", "simclr", "Voir les courbes"),
-                    ("S2", "CNN calibré", "98.06 %", "avec 390 438 paramètres, et une confiance fiable (ECE 0.0121)", "confiance", "Analyser une image"),
-                    ("S3", "CNN défendu", "76.11 %", "sous attaque FGSM, contre 21.11 % sans défense. Face à PGD : 30.00 %", "confiance", "Lancer l'attaque"),
-                    ("S4", "3 → 6 classes", "93.06 %", "en gardant 40 images par ancienne classe. Avec EWC en plus : 86.39 %", "continu", "Comparer"),
-                ]
+                steps = _overview_cards_data()
                 shortcuts = []
                 with gr.Row(equal_height=True):
                     for code, name, figure, text, target, action in steps:
@@ -950,12 +1062,12 @@ def build_demo(root: Union[str, Path] = ROOT):
                             shortcuts.append((gr.Button(action, size="sm"), target, 0.03 if code == "S3" else 0.0))
                 gr.HTML(_overview_table(root), elem_classes="tv-plain")
 
-            with gr.Tab("01  CLIP et attention", id="clip"):
+            with gr.Tab("01  CLIP et attention", id="clip") as clip_tab_ui:
                 gr.HTML(
                     _heading(
                         "THÈMES 1 ET 4 · S0",
                         "CLIP voit les défauts, mais ne sait pas les nommer",
-                        "Changez la phrase : la réponse bouge, sans devenir fiable. La carte montre où CLIP porte son attention.",
+                        "Changez la phrase : la réponse bouge, sans devenir fiable. La carte montre où CLIP porte son attention, couche par couche et tête par tête.",
                     ),
                     elem_classes="tv-plain",
                 )
@@ -968,19 +1080,23 @@ def build_demo(root: Union[str, Path] = ROOT):
                             allow_custom_value=True,
                             label="Phrase donnée à CLIP ({defect} devient chaque défaut)",
                         )
+                        with gr.Row():
+                            clip_layer = gr.Slider(0, 12, value=0, step=1, label="Couche (0 = toutes)", min_width=150)
+                            clip_head = gr.Slider(0, 12, value=0, step=1, label="Tête (0 = toutes)", min_width=150)
                     with gr.Column(scale=7):
                         with gr.Row():
-                            clip_overlay = gr.Image(type="pil", label="Attention de CLIP, moyenne des 12 couches", height=330, interactive=False)
+                            clip_overlay = gr.Image(type="pil", label="Attention de CLIP", height=330, interactive=False)
                             clip_scores = gr.Label(num_top_classes=6, label="Réponse de CLIP")
                         clip_note = gr.HTML(elem_classes="tv-plain")
-                live([clip_image, clip_prompt], clip_tab.analyze, [clip_image, clip_prompt], [clip_overlay, clip_scores, clip_note])
+                clip_inputs = [clip_image, clip_prompt, clip_layer, clip_head]
+                bind_tab_lazy(clip_tab_ui, clip_inputs, clip_tab.analyze, clip_inputs, [clip_overlay, clip_scores, clip_note])
 
-            with gr.Tab("02  SimCLR", id="simclr"):
+            with gr.Tab("02  SimCLR", id="simclr") as simclr_tab_ui:
                 gr.HTML(
                     _heading(
                         "THÈME 8 · S1",
-                        "SimCLR ne bat pas un CNN entraîné assez longtemps",
-                        "15 époques sur 12 images ne font que 15 pas de gradient. Avec 200 pas, le CNN rattrape SimCLR (losanges verts).",
+                        "SimCLR aide surtout avec très peu d'étiquettes",
+                        "15 époques sur 12 images ne font que 15 pas de gradient : la comparaison juste est le CNN entraîné 200 pas (losanges verts).",
                     ),
                     elem_classes="tv-plain",
                 )
@@ -995,27 +1111,28 @@ def build_demo(root: Union[str, Path] = ROOT):
                     with gr.Column(scale=7):
                         gr.Plot(value=simclr_tab.label_efficiency_figure(), show_label=False)
                         simclr_probs = gr.Label(num_top_classes=3, label="Réponse du modèle choisi sur cette image")
-                live(
+                bind_tab_lazy(
+                    simclr_tab_ui,
                     [simclr_image, simclr_choice],
                     lambda image, choice: simclr_tab.predict(image, choice)[0],
                     [simclr_image, simclr_choice], simclr_probs,
                 )
 
-            with gr.Tab("03  Confiance et attaque", id="confiance"):
+            with gr.Tab("03  Confiance et attaque", id="confiance") as tab3_ui:
                 gr.HTML(
                     _heading(
                         "THÈMES 9 ET 11 · S2 ET S3",
                         "Une image, deux modèles, une décision",
-                        "Augmentez ε et regardez qui se trompe. Ces six images montrent bien l'effet ; sur tout le test, le CNN défendu garde 76 % à ε = 0.03.",
+                        "Augmentez ε et regardez qui se trompe : les six premières images montrent bien l'effet (sur tout le test, le CNN défendu garde 76 % à ε = 0.03). Sur la dernière, la vraie classe est pitted_surface : le CNN hésite et se trompe, CLIP trouve la bonne réponse.",
                     ),
                     elem_classes="tv-plain",
                 )
                 with gr.Row():
                     with gr.Column(scale=4, min_width=340):
-                        tab3_image = image_input()
+                        tab3_image = image_input(examples=SAMPLE_IMAGES + HARD_CASE)
                         with gr.Row():
                             tab3_epsilon = gr.Slider(0.0, 0.10, value=0.0, step=0.005, label="Attaque ε", min_width=150)
-                            tab3_temperature = gr.Slider(0.1, 3.0, value=0.93, step=0.01, label="Température T", min_width=150)
+                            tab3_temperature = gr.Slider(0.1, 3.0, value=round(s2_temp, 2), step=0.01, label="Température T", min_width=150)
                         tab3_model = gr.Radio(
                             choices=[("CNN standard (S2)", "base"), ("CNN défendu (S3)", "adv")],
                             value="base",
@@ -1029,14 +1146,14 @@ def build_demo(root: Union[str, Path] = ROOT):
                             tab3_ig_map = gr.Image(type="pil", label="Integrated Gradients", height=230, interactive=False)
                         tab3_probs = gr.Label(num_top_classes=3, label="Probabilités")
                 tab3_inputs = [tab3_image, tab3_model, tab3_temperature, tab3_epsilon]
-                live(tab3_inputs, run_tab3, tab3_inputs, [tab3_detail, tab3_perturbed, tab3_cam, tab3_ig_map, tab3_probs])
+                bind_tab_lazy(tab3_ui, tab3_inputs, run_tab3, tab3_inputs, [tab3_detail, tab3_perturbed, tab3_cam, tab3_ig_map, tab3_probs])
 
-            with gr.Tab("04  Apprentissage continu", id="continu"):
+            with gr.Tab("04  Apprentissage continu", id="continu") as tab4_ui:
                 gr.HTML(
                     _heading(
                         "THÈME 13 · S4",
                         "Apprendre trois défauts de plus sans oublier les trois premiers",
-                        "Essayez les stratégies dans l'ordre : sans protection tout s'efface, EWC en sauve peu, le rejeu suffit.",
+                        "Essayez les stratégies dans l'ordre : sans protection tout s'efface, EWC seul ne suffit pas, le rejeu fonctionne.",
                     ),
                     elem_classes="tv-plain",
                 )
@@ -1046,7 +1163,7 @@ def build_demo(root: Union[str, Path] = ROOT):
                             choices=[
                                 ("Sans protection", "Ajustement naïf (sans mémoire)"),
                                 ("EWC", "EWC régularisé (paramètre λ)"),
-                                ("EWC + rejeu", "EWC + Replay mémoire (λ = 10)"),
+                                ("EWC + rejeu", "EWC + Replay mémoire"),
                                 ("Rejeu seul", "Replay d'expérience seul"),
                             ],
                             value="Ajustement naïf (sans mémoire)",
@@ -1075,13 +1192,14 @@ def build_demo(root: Union[str, Path] = ROOT):
                     lambda strategy: gr.update(visible=strategy == "EWC régularisé (paramètre λ)"),
                     inputs=ewc_strategy, outputs=ewc_lambda, show_progress="hidden",
                 )
-                live(
+                bind_tab_lazy(
+                    tab4_ui,
                     [ewc_strategy, ewc_lambda],
-                    lambda strategy, index: (ewc_tab.metrics_markdown(strategy, index), ewc_tab.bar_figure(strategy, index)),
+                    render_ewc_panel,
                     [ewc_strategy, ewc_lambda], [ewc_metrics, ewc_plot],
                 )
                 ewc_inputs = [ewc_image, ewc_strategy, ewc_lambda]
-                live(ewc_inputs, lambda *values: ewc_tab.predict(*values)[0], ewc_inputs, ewc_probs)
+                bind_tab_lazy(tab4_ui, ewc_inputs, lambda *values: ewc_tab.predict(*values)[0], ewc_inputs, ewc_probs)
 
             with gr.Tab("05  Ligne de tri 3D (bonus)", id="ligne"):
                 gr.HTML(
@@ -1094,15 +1212,15 @@ def build_demo(root: Union[str, Path] = ROOT):
                     <div class="tv-dispatch-panel tv-plain">
                       <a href="factory-line" target="_blank" rel="noopener" class="tv-launch-btn">Ouvrir la ligne de tri {LINE_ICON}</a>
                       <div class="tv-spec-grid">
-                        <div class="tv-spec-item"><div class="tv-spec-key">Seuil de confiance</div><div class="tv-spec-val tv-warn">99.40 %</div>
-                          <div class="tv-spec-desc">70 % des images de test triées seules, sans aucune des 7 erreurs du modèle</div></div>
+                        <div class="tv-spec-item"><div class="tv-spec-key">Seuil de confiance</div><div class="tv-spec-val tv-warn">{tau_gate * 100:.2f} %</div>
+                          <div class="tv-spec-desc">{gate_text}</div></div>
                         <div class="tv-spec-item"><div class="tv-spec-key">Au-dessus du seuil</div><div class="tv-spec-val tv-good">Tri automatique</div>
                           <div class="tv-spec-desc">La tôle est poussée vers la baie de son défaut : retouche, outillage ou rebut</div></div>
                         <div class="tv-spec-item"><div class="tv-spec-key">En dessous, ou image anormale</div><div class="tv-spec-val tv-bad">Opérateur</div>
-                          <div class="tv-spec-desc">La ligne s'arrête et attend votre décision</div></div>
+                          <div class="tv-spec-desc">La ligne s'arrête et vous décidez. Si le CNN hésite, CLIP donne un deuxième avis</div></div>
                       </div>
                       <div class="tv-kbd-list">
-                        <span><kbd>1</kbd> à <kbd>9</kbd> vues caméra</span><span><kbd>Espace</kbd> pause</span><span><kbd>.</kbd> pas à pas</span>
+                        <span><kbd>1</kbd> à <kbd>9</kbd> vues caméra</span><span><kbd>Espace</kbd> pause</span><span><kbd>.</kbd> pas à pas</span><span><kbd>A</kbd> valider, <kbd>R</kbd> éjecter, <kbd>C</kbd> suivre CLIP</span>
                         <span><kbd>Clic droit</kbd> déplacer</span><span><kbd>Molette</kbd> zoom</span>
                       </div>
                     </div>
@@ -1131,23 +1249,26 @@ def build_demo(root: Union[str, Path] = ROOT):
         """Loads every model, so that nothing is left to load during the demo."""
         if FIRST_IMAGE is None:
             return
-        image = Image.open(FIRST_IMAGE)
-        clip_tab.analyze(image, PROMPT_TEMPLATES["P1_Minimal"])
-        run_tab3(image, "adv", 0.93, 0.03)
+        with Image.open(FIRST_IMAGE) as image:
+            rgb = image.convert("RGB")
+        clip_tab.analyze(rgb, PROMPT_TEMPLATES["P1_Minimal"])
+        run_tab3(rgb, "adv", round(s2_temp, 2), 0.03)
         for choice in simclr_tab.choices:
-            simclr_tab.predict(image, choice)
-        for strategy in EWC_STRATEGIES:
-            for index in range(len(EWC_LAMBDAS)):
-                ewc_tab.predict(image, strategy, index)
+            simclr_tab.predict(rgb, choice)
+        for strategy, key in EWC_STRATEGIES.items():
+            indices = range(len(EWC_LAMBDAS)) if key is None else (0,)
+            for index in indices:
+                ewc_tab.predict(rgb, strategy, index)
 
     demo.preload = preload
+    demo.make_shared_inspector = make_shared_inspector
 
     # Notebooks start the demo with launch() instead of create_app().
     launch = demo.launch
 
     def launch_with_line(*args, prevent_thread_lock: bool = False, **kwargs):
         result = launch(*args, prevent_thread_lock=True, **kwargs)
-        add_line_routes(demo.app, root)
+        add_line_routes(demo.app, root, inspector=make_shared_inspector())
         if not prevent_thread_lock:
             demo.block_thread()
         return result
@@ -1156,13 +1277,22 @@ def build_demo(root: Union[str, Path] = ROOT):
     return demo
 
 
-def add_line_routes(app: FastAPI, root: Union[str, Path] = ROOT) -> None:
+def add_line_routes(
+    app: FastAPI,
+    root: Union[str, Path] = ROOT,
+    inspector: Optional[LineInspector] = None,
+) -> None:
     """Serves the 3D line on /factory-line and the inspection it calls on /predict."""
-    add_predict_route(app, LineInspector(root))
+    root_path = Path(root)
+    add_predict_route(app, inspector if inspector is not None else LineInspector(root_path))
 
     @app.api_route("/factory-line", methods=["GET", "HEAD"])
     def serve_factory_line():
-        html_path = ROOT / "factory_line/index.html"
+        html_path = root_path / "factory_line/index.html"
+        if not html_path.exists():
+            from fastapi import HTTPException
+
+            raise HTTPException(status_code=404, detail="3D sorting line bundle not found")
         # Without this, browsers keep showing an older build of the line.
         return FileResponse(html_path, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
@@ -1173,17 +1303,19 @@ def create_app(root: Union[str, Path] = ROOT, preload: bool = False) -> FastAPI:
     if preload:
         demo.preload()
     app = FastAPI(title="TrustVision")
-    add_line_routes(app, root)
+    add_line_routes(app, root, inspector=demo.make_shared_inspector())
     return gr.mount_gradio_app(app, demo, path="/")
 
 
 def main() -> None:
     import uvicorn
 
+    host = os.environ.get("TRUSTVISION_HOST", "127.0.0.1")
+    port = int(os.environ.get("TRUSTVISION_PORT", "7860"))
     print("TrustVision : chargement des modèles...")
     app = create_app(preload=True)
-    print("TrustVision : prêt sur http://localhost:7860")
-    uvicorn.run(app, host="0.0.0.0", port=7860)
+    print(f"TrustVision : prêt sur http://{host}:{port}")
+    uvicorn.run(app, host=host, port=port)
 
 
 if __name__ == "__main__":

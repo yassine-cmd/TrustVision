@@ -14,24 +14,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 from PIL import Image
-# Backward-compatibility shim for gradio 4.44.1 under huggingface_hub >= 1.0.0
-try:
-    import huggingface_hub
-    if not hasattr(huggingface_hub, "HfFolder"):
-        class _HfFolderShim:
-            @staticmethod
-            def get_token():
-                return getattr(huggingface_hub, "get_token", lambda: None)()
-            @staticmethod
-            def save_token(token):
-                pass
-            @staticmethod
-            def delete_token():
-                pass
-        huggingface_hub.HfFolder = _HfFolderShim
-except Exception:
-    pass
-
 import gradio as gr
 import matplotlib.pyplot as plt
 
@@ -52,6 +34,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # ---------------------------------------------------------------------------
 
 @pytest.mark.ui
+@pytest.mark.network
+@pytest.mark.slow
 @pytest.mark.parametrize("prompt_tpl", [
     "a photo of {class}",
     "hot-rolled steel surface showing {class} defect",
@@ -71,6 +55,10 @@ def test_tab1_clip_prompt_slider_contract(sample_steel_pil, prompt_tpl):
 
     assert isinstance(note, str) and len(note) > 0, "Telemetry card note must be non-empty."
     assert "Avec cette phrase" in note
+
+    one_head, same_scores, _ = tab.analyze(sample_steel_pil, prompt_tpl, layer=1, head=3)
+    assert one_head.tobytes() != overlay.tobytes(), "The layer and head sliders must change the map."
+    assert same_scores == scores, "Choosing a map must not change CLIP's answer."
 
 
 @pytest.mark.ui
@@ -124,10 +112,7 @@ def test_tab2_simclr_handles_empty_input():
 @pytest.mark.ui
 @pytest.mark.parametrize("temperature", [0.5, 0.9276, 2.0])
 def test_tab3_temperature_scaling_preserves_ranking(sample_steel_pil, temperature):
-    auditor = TrustVisionTab3Auditor(
-        base_checkpoint=str(ROOT / "checkpoints/cnn_base_seed42.pt"),
-        adv_checkpoint=str(ROOT / "checkpoints/cnn_adv_seed42.pt"),
-    )
+    auditor = TrustVisionTab3Auditor()
     res_ref = auditor.audit(sample_steel_pil, temperature=1.0, epsilon=0.0)
     res_t = auditor.audit(sample_steel_pil, temperature=temperature, epsilon=0.0)
 
@@ -139,32 +124,27 @@ def test_tab3_temperature_scaling_preserves_ranking(sample_steel_pil, temperatur
 
 @pytest.mark.ui
 @pytest.mark.parametrize("epsilon", [0.0, 0.03])
-@pytest.mark.parametrize("model_type", ["Baseline CNN (calibré)", "CNN avec Défense Adversariale (robuste)"])
+@pytest.mark.parametrize("model_type", ["base", "adv"])
 def test_tab3_adversarial_epsilon_bounds(sample_steel_pil, epsilon, model_type):
-    auditor = TrustVisionTab3Auditor(
-        base_checkpoint=str(ROOT / "checkpoints/cnn_base_seed42.pt"),
-        adv_checkpoint=str(ROOT / "checkpoints/cnn_adv_seed42.pt"),
-    )
+    auditor = TrustVisionTab3Auditor()
     res = auditor.audit(sample_steel_pil, epsilon=epsilon, model_type=model_type, include_ig=True)
+    assert res["model_evaluated"] == model_type
 
     pert_np = res["perturbed_image"]  # (96, 96, 3) float32 in [0, 1]
-    clean_arr = np.asarray(sample_steel_pil.resize((96, 96)), dtype=np.float32) / 255.0
+    clean_arr = np.asarray(sample_steel_pil.resize((96, 96), Image.BICUBIC), dtype=np.float32) / 255.0
 
     assert pert_np.min() >= 0.0 and pert_np.max() <= 1.0
-    assert np.max(np.abs(pert_np - clean_arr)) <= epsilon + 0.015
+    assert np.max(np.abs(pert_np - clean_arr)) <= epsilon + 1e-4
 
     assert res["grad_cam_map"] is not None
     assert res["integrated_gradients_map"] is not None
-    assert not np.isnan(res["grad_cam_map"]).any()
-    assert not np.isnan(res["integrated_gradients_map"]).any()
+    assert np.isfinite(res["grad_cam_map"]).all()
+    assert np.isfinite(res["integrated_gradients_map"]).all()
 
 
 @pytest.mark.ui
 def test_tab3_ood_rejection_trigger():
-    auditor = TrustVisionTab3Auditor(
-        base_checkpoint=str(ROOT / "checkpoints/cnn_base_seed42.pt"),
-        adv_checkpoint=str(ROOT / "checkpoints/cnn_adv_seed42.pt"),
-    )
+    auditor = TrustVisionTab3Auditor()
     # Severe anomalous input (pure noise)
     rng = np.random.RandomState(42)
     pure_noise = Image.fromarray((rng.rand(200, 200, 3) * 255).astype(np.uint8))
@@ -226,20 +206,25 @@ def test_gradio_blocks_architecture_and_wiring():
     dependencies = config.get("dependencies", [])
     assert len(dependencies) >= 4, "Must have interactive callbacks for each of the core tabs."
 
-    # Validate each callback wiring has valid inputs and outputs
+    # Validate each callback wiring references real components and connects inputs/outputs
+    component_ids = {comp["id"] for comp in config["components"]}
     for dep in dependencies:
-        assert len(dep.get("inputs", [])) >= 0
-        assert len(dep.get("outputs", [])) >= 0
+        inputs = dep.get("inputs")
+        outputs = dep.get("outputs")
+        assert isinstance(inputs, list) and isinstance(outputs, list)
+        assert len(inputs) + len(outputs) > 0, "Event dependency must bind at least one component."
+        assert set(inputs).issubset(component_ids), "Dependency references unknown input component."
+        assert set(outputs).issubset(component_ids), "Dependency references unknown output component."
 
 
 @pytest.mark.ui
 @pytest.mark.skipif(not (ROOT / "data/NEU-CLS").exists(), reason="NEU-CLS dataset not present")
 def test_example_images_come_from_the_test_split():
-    from src.gradio_app import SAMPLE_IMAGES
+    from src.gradio_app import HARD_CASE, SAMPLE_IMAGES
 
     split = json.loads((ROOT / "configs/splits.json").read_text(encoding="utf-8"))["seeds"]["42"]
-    names = ["/".join(Path(row[0]).parts[-2:]) for row in SAMPLE_IMAGES]
-    assert len(names) == 6
+    names = ["/".join(Path(row[0]).parts[-2:]) for row in SAMPLE_IMAGES + HARD_CASE]
+    assert len(names) == 7
     assert set(names) <= set(split["test_files"])
 
 
@@ -247,8 +232,46 @@ def test_example_images_come_from_the_test_split():
 def test_overview_matches_the_result_files():
     from src.gradio_app import _overview_rows, _overview_table
 
+    def load(rel):
+        return json.loads((ROOT / rel).read_text(encoding="utf-8"))
+
+    # Expected values are read from the JSON files, so the test survives a retraining
+    # but still fails if the overview picks the wrong stage, split or calibration.
+    stages = {r["stage"]: r for r in load("results/cross_effects_table.json")["rows"]}
+    s2 = stages["S2_CNN_Base_Calibrated"]
+    s3 = stages["S3_CNN_Adversarial_Defense"]
+    s3_ece = load("results/q3/audit.json")["models"]["S3_CNN_Adv"]["calibrated"]["ece"]
+    replay = load("results/s4_ewc.json")["strategies"]["replay"]["metrics"]
+    calibrated = replay["calibrated"]
+    replay_ece = calibrated["ece"] if calibrated["calibration_accepted"] else replay["ece"]
+
     rows = {name: (acc, ece, fgsm) for name, acc, ece, fgsm, _ in _overview_rows(ROOT)}
-    assert rows["S2  CNN standard"] == pytest.approx((0.9806, 0.0121, 0.2111), abs=1e-4)
-    assert rows["S3  CNN défendu"] == pytest.approx((0.9389, 0.0307, 0.7611), abs=1e-4)
-    assert rows["S4  Rejeu seul"] == pytest.approx((0.9306, 0.0266, 0.0722), abs=1e-4)
-    assert "93.06 %" in _overview_table(ROOT)
+    assert len(rows) == 6
+    assert rows["S2  CNN standard"] == pytest.approx((s2["acc"], s2["ece"], s2["rob_acc_003"]), abs=1e-4)
+    assert rows["S3  CNN défendu"] == pytest.approx((s3["acc"], s3_ece, s3["rob_acc_003"]), abs=1e-4)
+    assert rows["S4  Rejeu seul"] == pytest.approx(
+        (replay["acc"], replay_ece, replay["rob_acc_003"]), abs=1e-4
+    )
+    assert f"{replay['acc'] * 100:.2f} %" in _overview_table(ROOT)
+
+
+@pytest.mark.ui
+def test_overview_shows_every_result():
+    """The overview prints "n/d" when a value cannot be read; with the published results none should be."""
+    page = json.dumps(build_demo().get_config_file(), default=str, ensure_ascii=False).replace("&nbsp;", " ")
+    assert "Face à PGD : " in page
+    assert "n/d" not in page
+
+
+@pytest.mark.ui
+@pytest.mark.skipif(not (ROOT / "data/NEU-CLS").exists(), reason="NEU-CLS dataset not present")
+def test_tab3_shows_the_true_class_of_the_test_images():
+    from src.gradio_app import HARD_CASE
+
+    demo = build_demo(ROOT)
+    run_tab3 = next(f.fn for f in demo.fns.values() if getattr(f.fn, "__name__", "") == "run_tab3")
+
+    known = run_tab3(Image.open(HARD_CASE[0][0]), "base", 1.0, 0.03)[0]
+    assert "Vraie classe de l'image : <b>pitted_surface</b>" in known
+    unknown = run_tab3(Image.new("RGB", (200, 200), (128, 128, 128)), "base", 1.0, 0.03)[0]
+    assert "<b>inconnue (image importée)</b>" in unknown

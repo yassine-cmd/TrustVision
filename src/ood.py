@@ -8,14 +8,12 @@ Provides mathematically grounded OOD detection and data validation:
    multivariate Gaussians in penultimate layer representations (Lee et al., NeurIPS 2018).
 3. EnergyOODDetector: Helmholtz free energy scoring aligned with log-marginal density
    log p(x) under Gibbs-Boltzmann distribution (Liu et al., NeurIPS 2020).
-4. TrustVisionOODPipeline: Composite production gate combining input sanitization,
-   feature distance thresholding, temperature calibration, and selective risk routing.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import torch
@@ -117,6 +115,8 @@ class InputSanitizer:
             return t.to(device).clamp(0.0, 1.0)
 
         if isinstance(image_input, np.ndarray):
+            if image_input.size == 0:
+                raise ValueError("EMPTY_TENSOR: Input numpy array contains zero elements.")
             if np.isnan(image_input).any() or np.isinf(image_input).any():
                 raise ValueError("NUMERICAL_ANOMALY: Input numpy array contains NaN or Inf values.")
 
@@ -265,7 +265,6 @@ class MahalanobisOODDetector:
             raise RuntimeError("MahalanobisOODDetector must be fitted or loaded before computing distances.")
 
         features = features.to(self.device)
-        batch_size = features.shape[0]
 
         # Compute quadratic form (z - mu_c)^T Sigma^{-1} (z - mu_c) for each class c
         dists = []
@@ -290,6 +289,10 @@ class MahalanobisOODDetector:
 
     def save(self, file_path: Union[str, Path]) -> None:
         """Saves fitted detector parameters to disk."""
+        if self.centroids is None or self.inv_cov is None:
+            raise RuntimeError(
+                "Cannot save an unfitted MahalanobisOODDetector (centroids/inv_cov missing)."
+            )
         path = Path(file_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         torch.save(
@@ -352,139 +355,3 @@ class EnergyOODDetector:
         scores = self.compute_energy_score(logits)
         is_ood_mask = (scores < self.min_energy_score) | (scores > self.max_energy_score)
         return is_ood_mask, scores
-
-
-# ---------------------------------------------------------------------------
-# 4. Composite TrustVision OOD Pipeline
-# ---------------------------------------------------------------------------
-
-class TrustVisionOODPipeline:
-    """
-    Integrated inference pipeline uniting:
-    1. Input sanitization (NaN/Inf, shape, dynamic range)
-    2. Model forward pass and feature extraction
-    3. Mahalanobis distance OOD gating
-    4. Energy score anomaly check
-    5. Temperature-scaled calibrated risk-gate routing (tau_95 = 0.9940)
-    """
-
-    def __init__(
-        self,
-        model: nn.Module,
-        mahalanobis_detector: MahalanobisOODDetector,
-        energy_detector: Optional[EnergyOODDetector] = None,
-        temperature: float = 0.9276,
-        tau_risk: float = 0.9940,
-        device: torch.device = torch.device("cpu"),
-    ):
-        self.model = model
-        self.model.eval()
-        self.mahalanobis = mahalanobis_detector
-        self.energy = energy_detector or EnergyOODDetector(temperature=temperature)
-        self.sanitizer = InputSanitizer()
-        self.temperature = float(temperature)
-        self.tau_risk = float(tau_risk)
-        self.device = device
-        self.classes = NEU_CLASSES
-
-    def inspect(
-        self,
-        image_input: Union[Image.Image, np.ndarray, torch.Tensor],
-        temperature: Optional[float] = None,
-    ) -> Dict[str, Any]:
-        """
-        Executes end-to-end safe industrial inspection.
-        Guarantees that OOD inputs, noise, and corrupted tensors are intercepted
-        and diverted to VOIE B with zero silent passes.
-        """
-        temp_val = float(temperature) if temperature is not None else self.temperature
-        temp_val = max(temp_val, 1e-3)
-
-        # 1. Stage 1: Input Sanitization
-        try:
-            tensor = self.sanitizer.sanitize(image_input, device=self.device)
-        except (ValueError, TypeError) as exc:
-            return {
-                "status": "REJECT_NUMERICAL_ANOMALY",
-                "is_ood": True,
-                "ood_reason": str(exc),
-                "predicted_class": "NON_CONFORME_ANOMALIE",
-                "confidence": 0.0,
-                "routing_decision": "VOIE B (REJET ANOMALIE NUMÉRIQUE)",
-                "mahalanobis_distance": float("inf"),
-                "energy_score": float("-inf"),
-                "feature_norm": 0.0,
-                "class_probabilities": {c: 0.0 for c in self.classes},
-            }
-
-        # 2. Stage 2: Forward pass & feature extraction
-        with torch.no_grad():
-            features = self.model.get_features(tensor)
-            if hasattr(self.model, "fc"):
-                logits = self.model.fc(features)
-            else:
-                logits = self.model(tensor)
-
-        feat_norm = float(features.norm(dim=1)[0].item())
-
-        # 3. Stage 3: Mahalanobis Latent Space Distance Gate
-        m_dist = float(self.mahalanobis.compute_distances(features)[0].item())
-        is_mahal_ood = bool(m_dist > self.mahalanobis.threshold)
-
-        # 4. Stage 4: Dual-Threshold Energy Anomaly Check (Liu et al. NeurIPS 2020)
-        energy_score = float(self.energy.compute_energy_score(logits)[0].item())
-        is_energy_ood = bool((energy_score < self.energy.min_energy_score) or (energy_score > self.energy.max_energy_score))
-
-        # Composite OOD disposition
-        is_ood = is_mahal_ood or is_energy_ood or (feat_norm > 50.0)
-        ood_reason = None
-        if is_ood:
-            reasons = []
-            if is_mahal_ood:
-                reasons.append(f"MAHALANOBIS_OUTLIER ({m_dist:.1f} > {self.mahalanobis.threshold:.1f})")
-            if is_energy_ood:
-                if energy_score < self.energy.min_energy_score:
-                    reasons.append(f"LOW_ENERGY_OOD ({energy_score:.1f} < {self.energy.min_energy_score:.1f})")
-                else:
-                    reasons.append(f"ENERGY_ANOMALY ({energy_score:.1f} > {self.energy.max_energy_score:.1f})")
-            if feat_norm > 50.0:
-                reasons.append(f"FEATURE_EXPLOSION (norm {feat_norm:.1f} > 50.0)")
-            ood_reason = " & ".join(reasons)
-
-        # 5. Stage 5: Calibrated Probabilities & Risk-Gate Routing
-        with torch.no_grad():
-            cal_probs = F.softmax(logits / temp_val, dim=1).squeeze(0)
-            pred_idx = int(cal_probs.argmax().item())
-            confidence = float(cal_probs[pred_idx].item())
-
-        class_probabilities = {
-            c: round(float(cal_probs[i].item()), 4)
-            for i, c in enumerate(self.classes)
-        }
-
-        if is_ood:
-            pred_label = "HORS-DISTRIBUTION (OOD)"
-            routing = f"VOIE B (REJET OOD: {ood_reason})"
-        else:
-            pred_label = self.classes[pred_idx]
-            if confidence >= self.tau_risk:
-                routing = f"VOIE A (TRI AUTOMATIQUE: {confidence*100:.2f}% >= {self.tau_risk*100:.2f}%)"
-            else:
-                routing = f"VOIE B (CONTRÔLE OPÉRATEUR: {confidence*100:.2f}% < {self.tau_risk*100:.2f}%)"
-
-        return {
-            "status": "OOD_REJECTED" if is_ood else "IN_DISTRIBUTION",
-            "is_ood": is_ood,
-            "ood_reason": ood_reason,
-            "predicted_class": pred_label,
-            "raw_predicted_class": self.classes[pred_idx],
-            "confidence": round(confidence, 4),
-            "routing_decision": routing,
-            "mahalanobis_distance": round(m_dist, 2),
-            "mahalanobis_threshold": round(self.mahalanobis.threshold, 2),
-            "energy_score": round(energy_score, 2),
-            "feature_norm": round(feat_norm, 2),
-            "temperature_used": round(temp_val, 4),
-            "class_probabilities": class_probabilities,
-            "tensor": tensor,
-        }

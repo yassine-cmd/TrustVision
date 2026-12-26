@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import random
 import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -39,13 +38,11 @@ import matplotlib
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-import numpy as np
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
 
 from src.data import get_dataloaders
-from src.eval import evaluate_all, format_stage_row
+from src.eval import cross_effects_row, evaluate_all
 from src.ewc import run_s4_ewc_experiment
 from src.member_c_utils import calibrated_summary, fit_temperature_and_evaluate
 from src.model import TrustVisionCNN
@@ -54,42 +51,11 @@ from src.simclr import (
     evaluate_simclr_label_fractions,
     simclr_pretrain,
 )
-
-
-def set_seed(seed: int = 42) -> None:
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
+from src.train import set_seed
 
 
 def _fraction_key(fraction: float) -> str:
     return f"{int(round(fraction * 100))}pct"
-
-
-def _with_calibrated_metrics(metrics: Dict[str, Any]) -> Dict[str, Any]:
-    """Replaces accuracy/ECE/NLL/Brier by their temperature-scaled values."""
-    merged = dict(metrics)
-    calibrated = metrics.get("calibrated")
-    # Old result files predate the no-harm flag and are treated as accepted.
-    if calibrated and calibrated.get("calibration_accepted", True):
-        for key in ("acc", "macro_f1", "ece", "nll", "brier"):
-            if calibrated.get(key) is not None:
-                merged[key] = calibrated[key]
-    return merged
-
-
-def _calibration_note(metrics: Dict[str, Any]) -> Optional[str]:
-    """Explains a rejected temperature fit in the cross-effects table."""
-    calibrated = metrics.get("calibrated") or {}
-    if calibrated.get("calibration_accepted") is not False:
-        return None
-    return (
-        f"Fitted T={calibrated.get('temperature_fitted')} rejected: calibration NLL "
-        f"{calibrated.get('calibration_nll_fitted')} vs {calibrated.get('calibration_nll')} at T=1; "
-        "raw probabilities reported."
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -119,7 +85,6 @@ def train_supervised_fraction(
         seed=seed,
         img_size=96,
         label_fraction=fraction,
-        num_classes=6,
         auto_download=True,
     )
 
@@ -158,6 +123,7 @@ def train_supervised_fraction(
 
     metrics = evaluate_all(model, test_loader, device=device)
     calibrated = fit_temperature_and_evaluate(model, cal_loader, test_loader, device=device)
+    metrics["cal_acc"] = calibrated.get("cal_acc")
     metrics["temperature"] = calibrated["temperature"]
     metrics["calibrated"] = calibrated_summary(calibrated)
     metrics["label_fraction"] = fraction
@@ -199,6 +165,7 @@ def run_s1_simclr(
     verbose: bool = True,
 ) -> Dict[str, Any]:
     """Runs the full S1 protocol and returns the JSON payload."""
+    set_seed(seed)
     if device is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -217,7 +184,6 @@ def run_s1_simclr(
             seed=seed,
             img_size=96,
             label_fraction=1.0,
-            num_classes=6,
             auto_download=True,
         )
         _, pretrain_history = simclr_pretrain(
@@ -230,9 +196,12 @@ def run_s1_simclr(
             num_classes=6,
             max_batches_per_epoch=max_batches_per_epoch,
             verbose=verbose,
+            seed=seed,
         )
     else:
-        print(f"[S1] Reusing existing SimCLR backbone: {backbone}")
+        print(
+            f"[S1] Reusing existing SimCLR backbone (no embedded hyperparam metadata check): {backbone}"
+        )
 
     print("[S1] Evaluating frozen linear probes at 1 / 5 / 10 / 100 % labels...")
     simclr_results = evaluate_simclr_label_fractions(
@@ -280,31 +249,25 @@ def run_s1_simclr(
                 torch.save(model.state_dict(), scratch_ckpt)
                 metrics["checkpoint"] = str(scratch_ckpt.as_posix())
 
-    # ------------------------------------------------------------------
-    # "Le meilleur devient le modèle principal"
-    # ------------------------------------------------------------------
-    sim_100 = simclr_results["100pct"]
-    main_model: Dict[str, Any]
-    if skip_scratch or sim_100["acc"] >= scratch_results.get("100pct", {}).get("acc", -1.0):
-        shutil.copy2(probe_path, main_path)
-        main_model = {
-            "source": "SimCLR frozen linear probe (100% labels)",
-            "checkpoint": main_path,
-            "acc": sim_100["acc"],
-            "macro_f1": sim_100["macro_f1"],
-            "ece_calibrated": sim_100.get("calibrated", {}).get("ece"),
-        }
-    else:
-        shutil.copy2(scratch_path, main_path)
-        scratch_100 = scratch_results["100pct"]
-        main_model = {
-            "source": "Supervised CNN from scratch (100% labels)",
-            "checkpoint": main_path,
-            "acc": scratch_100["acc"],
-            "macro_f1": scratch_100["macro_f1"],
-            "ece_calibrated": scratch_100.get("calibrated", {}).get("ece"),
-        }
-    print(f"[S1] Main model -> {main_model['source']} (acc={main_model['acc']:.4f})")
+    # "Le meilleur devient le modèle principal": chosen on the calibration split, never on the test split.
+    candidates = [("SimCLR frozen linear probe (100% labels)", simclr_results["100pct"], probe_path)]
+    if scratch_results:
+        candidates.append(("Supervised CNN from scratch (100% labels)", scratch_results["100pct"], scratch_path))
+    source, best, best_checkpoint = max(candidates, key=lambda candidate: candidate[1]["cal_acc"])
+    shutil.copy2(best_checkpoint, main_path)
+    main_model = {
+        "source": source,
+        "selection_split": "cal",
+        "cal_acc": best["cal_acc"],
+        "checkpoint": main_path,
+        "acc": best["acc"],
+        "macro_f1": best["macro_f1"],
+        "ece_calibrated": best["calibrated"]["ece"],
+    }
+    print(
+        f"[S1] Main model -> {main_model['source']} "
+        f"(cal_acc={main_model['cal_acc']}, test_acc={main_model['acc']:.4f})"
+    )
 
     output: Dict[str, Any] = {
         "stage": "S1_SIMCLR",
@@ -445,6 +408,7 @@ def run_s4_ewc(
     verbose: bool = True,
 ) -> Dict[str, Any]:
     """Runs the full S4 protocol (3-class encoder, then EWC vs naive vs replay)."""
+    set_seed(seed)
     if device is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -457,7 +421,6 @@ def run_s4_ewc(
             seed=seed,
             img_size=96,
             task_classes=[0, 1, 2],
-            num_classes=3,
             auto_download=True,
         )
         simclr_pretrain(
@@ -470,9 +433,12 @@ def run_s4_ewc(
             num_classes=3,
             max_batches_per_epoch=max_batches_per_epoch,
             verbose=verbose,
+            seed=seed,
         )
     else:
-        print(f"[S4] Reusing existing 3-class SimCLR encoder: {backbone}")
+        print(
+            f"[S4] Reusing existing 3-class SimCLR encoder (no embedded hyperparam metadata check): {backbone}"
+        )
 
     output = run_s4_ewc_experiment(
         seed=seed,
@@ -566,6 +532,14 @@ def plot_s4_lambda_sweep(
 # Cross-effects table
 # ---------------------------------------------------------------------------
 
+def _load_stage_output(path: str) -> Optional[Dict[str, Any]]:
+    """Returns the saved JSON payload of a stage, or None if it was never run."""
+    if not Path(path).exists():
+        return None
+    with open(path, "r", encoding="utf-8") as f:
+        return json.load(f)
+
+
 def update_cross_effects_table(
     s1_output: Dict[str, Any],
     s4_output: Dict[str, Any],
@@ -579,42 +553,21 @@ def update_cross_effects_table(
     else:
         table = {"title": "TrustVision Cross-Effects Comparative Matrix (S0 to S4)",
                  "split_distribution": "70% train (1260) / 10% cal (180) / 20% test (360)",
-                 "seed": 42, "columns": [], "rows": []}
-
-    rows_by_stage = {row["stage"]: row for row in table.get("rows", [])}
+                 "seed": 42, "rows": []}
 
     s1_metrics = s1_output["simclr"]["label_fractions"]["100pct"]
-    row_s1 = format_stage_row("S1_SimCLR", _with_calibrated_metrics(s1_metrics))
-    row_s1["status"] = "COMPLETED"
-    s1_xai = s1_metrics.get("xai_sim", s1_output.get("xai_sim"))
-    if s1_xai is not None:
-        row_s1["xai_sim"] = s1_xai
-    s1_note = _calibration_note(s1_metrics)
-    if s1_note:
-        row_s1["calibration_note"] = s1_note
-    rows_by_stage["S1_SimCLR"] = row_s1
-
     s4_metrics = s4_output["best_ewc"]["metrics"]
-    row_s4 = format_stage_row("S4_EWC_Continual", _with_calibrated_metrics(s4_metrics))
-    row_s4["status"] = "COMPLETED"
-    s4_xai = s4_metrics.get("xai_sim", s4_output.get("xai_sim"))
-    if s4_xai is not None:
-        row_s4["xai_sim"] = s4_xai
-    s4_note = _calibration_note(s4_metrics)
-    if s4_note:
-        row_s4["calibration_note"] = s4_note
-    rows_by_stage["S4_EWC_Continual"] = row_s4
-
-    ordered_stages = [row["stage"] for row in table.get("rows", [])]
-    new_rows = [rows_by_stage[stage] for stage in ordered_stages if stage in rows_by_stage]
-    new_rows += [row for stage, row in rows_by_stage.items() if stage not in ordered_stages]
-    table["rows"] = new_rows
+    new_rows = {
+        "S1_SimCLR": cross_effects_row("S1_SimCLR", s1_metrics, s1_metrics["calibrated"]),
+        "S4_EWC_Continual": cross_effects_row("S4_EWC_Continual", s4_metrics, s4_metrics["calibrated"]),
+    }
+    table["rows"] = [new_rows.pop(row["stage"], row) for row in table["rows"]] + list(new_rows.values())
     table["member_c"] = {
         "s1_best_probe_100pct": {
             "acc": s1_metrics["acc"],
             "macro_f1": s1_metrics["macro_f1"],
             "ece_calibrated": (s1_metrics.get("calibrated") or {}).get("ece"),
-            "xai_sim": s1_xai,
+            "xai_sim": s1_metrics.get("xai_sim"),
         },
         "s1_main_model": s1_output.get("main_model"),
         "s4_best_ewc": {
@@ -629,7 +582,7 @@ def update_cross_effects_table(
             "temperature": s4_metrics.get("temperature"),
             "temperature_fitted": (s4_metrics.get("calibrated") or {}).get("temperature_fitted"),
             "calibration_accepted": (s4_metrics.get("calibrated") or {}).get("calibration_accepted"),
-            "xai_sim": s4_xai,
+            "xai_sim": s4_metrics.get("xai_sim"),
         },
     }
 
@@ -677,6 +630,7 @@ def main() -> None:
     parser.add_argument("--max-batches-per-epoch", type=int, default=None)
     args = parser.parse_args()
 
+    set_seed(args.seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"[Member C] Device: {device}")
 
@@ -720,12 +674,16 @@ def main() -> None:
             include_ewc_replay=not args.skip_ewc_replay,
         )
 
+    # When a single stage is run, the other one is read from its latest saved JSON so the
+    # table never keeps metrics from a previous training of the stage that just ran.
+    if s1_output is None:
+        s1_output = _load_stage_output("results/s1_simclr.json")
+    if s4_output is None:
+        s4_output = _load_stage_output("results/s4_ewc.json")
     if s1_output is not None and s4_output is not None:
         update_cross_effects_table(s1_output, s4_output)
-    elif s1_output is not None:
-        print("[Member C] S4 output not produced; cross-effects table left unchanged.")
-    elif s4_output is not None:
-        print("[Member C] S1 output not produced; cross-effects table left unchanged.")
+    else:
+        print("[Member C] S1 or S4 results missing; cross-effects table left unchanged.")
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 Q3 = ROOT / "results" / "q3"
+SPLITS_SHA256 = "2848c9ae7cb7c2ef4197ce18e5dd4352d28430724b46953d27b61340921a510c"
 
 
 def load(name):
@@ -138,8 +139,7 @@ def test_training_controls_isolate_the_gradient():
 
 def test_protocol_hash_is_pinned():
     protocol = load("protocol.json")
-    assert len(protocol["splits_sha256"]) == 64
-    assert protocol["splits_sha256"].startswith("2848c9ae")
+    assert protocol["splits_sha256"] == SPLITS_SHA256
     assert protocol["seeds"] == [42, 123, 999]
     assert protocol["pgd"]["steps"] == [10, 20]
 

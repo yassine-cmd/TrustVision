@@ -148,8 +148,14 @@
             <div class="result-top"><span class="section-label" id="resultId">DERNIÈRE DÉCISION</span><span class="result-badge" id="resultBadge">EN ATTENTE</span></div>
             <h3 id="resultTitle">En attente du premier passage</h3>
             <p id="resultSource">La première tôle arrive sous la caméra.</p>
+            <div class="clip-opinion" id="clipOpinion" hidden>
+              <span class="section-label">DEUXIÈME AVIS : CLIP</span>
+              <strong id="clipClass"></strong>
+              <p id="clipAgreement"></p>
+            </div>
             <div class="review-actions" id="reviewActions" hidden>
               <button class="button review-action review-pass" id="routePass" type="button" title="Valider la tôle vers la sortie [Touche : A]">Valider la tôle (A) <svg class="icon"><use href="#i-check"></use></svg></button>
+              <button class="button review-action review-clip" id="routeClip" type="button" title="Aiguiller la tôle vers la baie donnée par CLIP [Touche : C]" hidden>Suivre CLIP (C)</button>
               <button class="button review-action review-reject" id="routeReject" type="button" title="Aiguiller la tôle vers la baie de son défaut [Touche : R]">Éjecter la tôle (R) <svg class="icon"><use href="#i-arrow"></use></svg></button>
             </div>
           </div>

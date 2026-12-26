@@ -1,1 +1,1 @@
-export function mount(): void;
+export function mount(): (() => void) | void;

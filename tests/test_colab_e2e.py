@@ -149,5 +149,5 @@ def test_all_src_pipeline_modules_importable():
     assert hasattr(xca, "GradCAM")
     assert hasattr(s, "nt_xent_loss")
     assert hasattr(ew, "compute_fisher_diagonal")
-    assert hasattr(o, "TrustVisionOODPipeline")
+    assert hasattr(o, "MahalanobisOODDetector")
     assert hasattr(ga, "build_demo")

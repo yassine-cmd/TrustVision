@@ -30,9 +30,13 @@ from src.eval import (
     compute_intra_pipeline_stability,
 )
 
+ROOT = Path(__file__).resolve().parents[1]
+SPLITS_SHA256 = "2848c9ae7cb7c2ef4197ce18e5dd4352d28430724b46953d27b61340921a510c"
+
 
 def test_model_interface_contracts():
     """Verifies that TrustVisionCNN satisfies get_features and get_last_conv_layer contracts."""
+    torch.manual_seed(42)
     model = TrustVisionCNN(num_classes=6, feature_dim=256, normalize_input=True)
     model.eval()
 
@@ -55,6 +59,7 @@ def test_model_interface_contracts():
 
 def test_fgsm_pixel_bounds():
     """Verifies that FGSM adversarial attack strictly keeps pixel values inside [0, 1]."""
+    torch.manual_seed(42)
     model = TrustVisionCNN(num_classes=6, normalize_input=True)
     model.eval()
 
@@ -96,6 +101,7 @@ def test_temperature_scaling_preserves_argmax():
 
 def test_evaluate_all_returns_all_required_keys():
     """Verifies that evaluate_all returns all expected metric keys."""
+    torch.manual_seed(42)
     model = nn.Sequential(nn.Flatten(), nn.Linear(3 * 24 * 24, 6))
     x = torch.rand(16, 3, 24, 24)
     y = torch.randint(0, 6, (16,))
@@ -125,15 +131,16 @@ def test_evaluate_all_returns_all_required_keys():
 
 def test_splits_json_hash_and_proportions():
     """Verifies that configs/splits.json adheres to the 70/10/20 split and seeds contract."""
-    splits_path = Path("configs/splits.json")
+    splits_path = ROOT / "configs/splits.json"
     assert splits_path.exists(), "configs/splits.json must exist"
 
     with open(splits_path, "rb") as f:
         file_bytes = f.read()
     computed_sha256 = hashlib.sha256(file_bytes).hexdigest()
 
-    # The canonical current SHA256 of configs/splits.json
-    assert len(computed_sha256) == 64
+    assert computed_sha256 == SPLITS_SHA256, (
+        f"configs/splits.json SHA-256 mismatch: {computed_sha256} != {SPLITS_SHA256}"
+    )
 
     with open(splits_path, "r", encoding="utf-8") as f:
         data = json.load(f)
@@ -158,7 +165,8 @@ def test_splits_json_hash_and_proportions():
 
 def test_baseline_checkpoint_exists_and_loads():
     """Verifies that checkpoints/cnn_base_seed42.pt is created and can be evaluated."""
-    ckpt_path = Path("checkpoints/cnn_base_seed42.pt")
+    torch.manual_seed(42)
+    ckpt_path = ROOT / "checkpoints/cnn_base_seed42.pt"
     assert ckpt_path.exists(), "checkpoints/cnn_base_seed42.pt must exist (Livrable 1)"
 
     model = load_model_checkpoint(ckpt_path, device=torch.device("cpu"))
@@ -171,22 +179,28 @@ def test_baseline_checkpoint_exists_and_loads():
 
 
 def test_xai_similarity_and_intra_stability():
-    """Verifies XAI similarity helpers and intra-pipeline stability calculation."""
-    map_a = np.ones((5, 10, 10))
-    map_b = np.ones((5, 10, 10))
-    sim = compute_intra_pipeline_stability(map_a, map_b, method="cosine")
-    assert abs(sim - 1.0) < 1e-4
+    """Verifies XAI similarity helpers and intra-pipeline stability on non-trivial maps."""
+    rng = np.random.default_rng(42)
+    map_a = rng.uniform(0.0, 1.0, size=(5, 10, 10))
+    sim_self = compute_intra_pipeline_stability(map_a, map_a.copy(), method="cosine")
+    assert abs(sim_self - 1.0) < 1e-5
 
-    # Scale invariance test
-    map_scaled = map_a * 0.05 + 0.001
-    cos_sim = compute_xai_similarity(map_a[0], map_scaled[0], method="cosine")
-    assert abs(cos_sim - 1.0) < 1e-4
+    # Pure positive scaling must preserve cosine similarity on structured maps
+    map_scaled = map_a[0] * 0.05
+    cos_sim = compute_xai_similarity(map_a[0], map_scaled, method="cosine")
+    assert abs(cos_sim - 1.0) < 1e-5
+
+    # Spatially inverted map must be strongly lower than identical map
+    map_inverted = 1.0 - map_a[0]
+    cos_inv = compute_xai_similarity(map_a[0], map_inverted, method="cosine")
+    assert cos_inv < 0.85, f"Expected inverted map cosine < 0.85, got {cos_inv}"
 
 
 def test_gradcam_and_integrated_gradients():
     """Verifies Grad-CAM and Integrated Gradients execution, output shapes and completeness."""
     from src.xai_cal_adv import GradCAM, integrated_gradients
 
+    torch.manual_seed(42)
     model = TrustVisionCNN(num_classes=6, normalize_input=True)
     model.eval()
 
@@ -196,19 +210,24 @@ def test_gradcam_and_integrated_gradients():
     gradcam.remove_hooks()
 
     assert cam_maps.shape == (3, 96, 96)
+    assert np.isfinite(cam_maps).all()
     assert cam_maps.min() >= 0.0 and cam_maps.max() <= 1.0 + 1e-5
 
     ig_maps, comp_stats = integrated_gradients(model, dummy_imgs, steps=15)
     assert ig_maps.shape == (3, 96, 96)
+    assert np.isfinite(ig_maps).all()
     assert ig_maps.min() >= 0.0 and ig_maps.max() <= 1.0 + 1e-5
-    assert "mean_rel_completeness_error" in comp_stats
-    assert comp_stats["mean_rel_completeness_error"] >= 0.0
+    rel_err = comp_stats["mean_rel_completeness_error"]
+    assert np.isfinite(rel_err) and 0.0 <= rel_err < 0.25, (
+        f"Unexpected IG relative completeness error: {rel_err}"
+    )
 
 
 def test_ece_bootstrap():
     """Verifies that non-parametric bootstrap ECE produces valid confidence intervals."""
     from src.xai_cal_adv import compute_ece_with_bootstrap
 
+    torch.manual_seed(42)
     probs = torch.softmax(torch.randn(100, 6), dim=1)
     labels = torch.randint(0, 6, (100,))
 
@@ -219,7 +238,7 @@ def test_ece_bootstrap():
 
 def test_adversarial_checkpoint_exists():
     """Verifies that checkpoints/cnn_adv_seed42.pt is created and valid."""
-    adv_ckpt = Path("checkpoints/cnn_adv_seed42.pt")
+    adv_ckpt = ROOT / "checkpoints/cnn_adv_seed42.pt"
     assert adv_ckpt.exists(), "checkpoints/cnn_adv_seed42.pt must exist (Livrable 3d)"
 
     model = load_model_checkpoint(adv_ckpt, device=torch.device("cpu"))
@@ -229,7 +248,7 @@ def test_adversarial_checkpoint_exists():
 def test_json_results_schemas():
     """Verifies that results JSON files adhere strictly to schema and contain real numbers."""
     # 1. S2 Calibration JSON
-    s2_file = Path("results/s2_calibration.json")
+    s2_file = ROOT / "results/s2_calibration.json"
     assert s2_file.exists(), "results/s2_calibration.json must exist (Livrable 5)"
     with open(s2_file, "r", encoding="utf-8") as f:
         s2 = json.load(f)
@@ -239,7 +258,7 @@ def test_json_results_schemas():
     assert s2["xai_methods_comparison"]["gradcam_vs_ig_mean_cosine"] is not None
 
     # 2. S3 Adversarial JSON
-    s3_file = Path("results/s3_adversarial.json")
+    s3_file = ROOT / "results/s3_adversarial.json"
     assert s3_file.exists(), "results/s3_adversarial.json must exist (Livrable 5)"
     with open(s3_file, "r", encoding="utf-8") as f:
         s3 = json.load(f)
@@ -248,7 +267,7 @@ def test_json_results_schemas():
     assert s3["defense_effect_on_explanations"]["intra_pipeline_stability"]["gradcam_cosine_similarity"] > 0.5
 
     # 3. Cross-Effects Table JSON
-    cross_file = Path("results/cross_effects_table.json")
+    cross_file = ROOT / "results/cross_effects_table.json"
     assert cross_file.exists(), "results/cross_effects_table.json must exist (Livrable 5)"
     with open(cross_file, "r", encoding="utf-8") as f:
         cross = json.load(f)
@@ -259,15 +278,14 @@ def test_json_results_schemas():
 
 
 def test_gradio_tab3_auditor_contract():
-    """Verifies that Gradio Tab 3 handler operates in under 500ms and returns valid keys."""
+    """Verifies Gradio Tab 3 auditor output schema, shapes, and probability ranges."""
     from src.gradio_tab3 import TrustVisionTab3Auditor
 
+    torch.manual_seed(42)
     auditor = TrustVisionTab3Auditor()
     dummy_img = torch.rand(3, 96, 96)
 
     res = auditor.audit(dummy_img, temperature=1.3, epsilon=0.03, include_ig=True, ig_steps=10)
-    assert res["sub_500ms_contract_met"] is True
-    assert res["latency_ms"] < 500.0
     assert res["predicted_class"] in auditor.classes
     assert 0.0 <= res["confidence"] <= 1.0
     assert res["grad_cam_map"].shape == (96, 96)
@@ -275,20 +293,33 @@ def test_gradio_tab3_auditor_contract():
     assert res["perturbed_image"].shape == (96, 96, 3)
 
 
+@pytest.mark.perf
+def test_gradio_tab3_auditor_latency_under_500ms():
+    """Wall-clock gate verifying Gradio Tab 3 forward inference stays under 500 ms."""
+    from src.gradio_tab3 import TrustVisionTab3Auditor
+
+    torch.manual_seed(42)
+    auditor = TrustVisionTab3Auditor()
+    dummy_img = torch.rand(3, 96, 96)
+    res = auditor.audit(dummy_img, temperature=1.3, epsilon=0.03, include_ig=True, ig_steps=10)
+    assert res["sub_500ms_contract_met"] is True
+    assert res["latency_ms"] < 500.0
+
+
+@pytest.mark.skipif(not (ROOT / "data/NEU-CLS").exists(), reason="NEU-CLS dataset not present")
 def test_get_dataloaders_member_c_extensions():
     """Verifies that get_dataloaders accepts label_fraction, task_classes, and num_classes."""
     from src.data import get_dataloaders
 
     # 1. Test 5% fraction with task_classes [0, 1, 2]
     train_loader, cal_loader, test_loader, test_files = get_dataloaders(
-        root_dir="data/NEU-CLS",
+        root_dir=str(ROOT / "data/NEU-CLS"),
         batch_size=16,
         seed=42,
         img_size=96,
         label_fraction=0.05,
         task_classes=[0, 1, 2],
-        num_classes=3,
-        auto_download=True,
+        auto_download=False,
     )
 
     # Ensure all targets in train_loader are strictly in [0, 1, 2]
@@ -302,6 +333,7 @@ def test_get_dataloaders_member_c_extensions():
 
 def test_load_model_checkpoint_autodetect_num_classes(tmp_path):
     """Verifies that load_model_checkpoint auto-detects 3-class checkpoints from Member C."""
+    torch.manual_seed(42)
     # Create and save a 3-class model state_dict
     model_3cls = TrustVisionCNN(num_classes=3)
     dummy_ckpt = tmp_path / "simclr_backbone_3cls.pt"

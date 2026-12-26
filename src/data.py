@@ -32,7 +32,6 @@ NEU_CLASSES = [
     "scratches",
 ]
 
-CLASS_TO_IDX = {cls_name: i for i, cls_name in enumerate(NEU_CLASSES)}
 
 # Full folder name keywords (exact words only, no short substrings to avoid matching 'train' or 'valid')
 NEU_FOLDER_KEYWORDS = {
@@ -89,14 +88,20 @@ def download_neu_dataset(dest_dir: Union[str, Path] = "data/NEU-CLS") -> Path:
     """
     dest_path = Path(dest_dir)
     if dest_path.exists():
-        existing_imgs = list(dest_path.glob("**/*.jpg")) + list(dest_path.glob("**/*.bmp")) + list(dest_path.glob("**/*.png"))
+        existing_imgs = (
+            list(dest_path.glob("**/*.jpg"))
+            + list(dest_path.glob("**/*.jpeg"))
+            + list(dest_path.glob("**/*.bmp"))
+            + list(dest_path.glob("**/*.png"))
+        )
         if len(existing_imgs) >= 1800:
             return dest_path
 
     dest_path.mkdir(parents=True, exist_ok=True)
-    temp_dir = dest_path.parent / "temp_neu_download"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    zip_file = temp_dir / "NEU-CLS.zip"
+    owned_temp_dir = dest_path.parent / "temp_neu_download"
+    owned_temp_dir.mkdir(parents=True, exist_ok=True)
+    temp_dir = owned_temp_dir
+    zip_file = owned_temp_dir / "NEU-CLS.zip"
 
     download_success = False
 
@@ -115,15 +120,22 @@ def download_neu_dataset(dest_dir: Union[str, Path] = "data/NEU-CLS") -> Path:
     if not download_success:
         try:
             print(f"[Dataset] Downloading NEU-CLS archive from {FIGSHARE_URL} (~27 MB)...")
-            response = requests.get(FIGSHARE_URL, stream=True, timeout=30)
-            response.raise_for_status()
-            with open(zip_file, "wb") as f:
-                for chunk in response.iter_content(chunk_size=1024 * 1024):
-                    if chunk:
-                        f.write(chunk)
+            with requests.get(FIGSHARE_URL, stream=True, timeout=30) as response:
+                response.raise_for_status()
+                with open(zip_file, "wb") as f:
+                    for chunk in response.iter_content(chunk_size=1024 * 1024):
+                        if chunk:
+                            f.write(chunk)
             print("[Dataset] Download complete. Extracting...")
+            resolved_temp = temp_dir.resolve()
             with zipfile.ZipFile(zip_file, "r") as zf:
-                zf.extractall(temp_dir)
+                for member in zf.infolist():
+                    target_path = (resolved_temp / member.filename).resolve()
+                    if not target_path.is_relative_to(resolved_temp):
+                        raise RuntimeError(
+                            f"Unsafe archive member path detected: {member.filename!r}"
+                        )
+                zf.extractall(resolved_temp)
             download_success = True
         except Exception as e:
             raise RuntimeError(f"Failed to download NEU-CLS dataset from both KaggleHub and Figshare mirror: {e}")
@@ -134,6 +146,7 @@ def download_neu_dataset(dest_dir: Union[str, Path] = "data/NEU-CLS") -> Path:
 
     found_images = (
         list(temp_dir.glob("**/*.jpg"))
+        + list(temp_dir.glob("**/*.jpeg"))
         + list(temp_dir.glob("**/*.bmp"))
         + list(temp_dir.glob("**/*.png"))
     )
@@ -146,9 +159,9 @@ def download_neu_dataset(dest_dir: Union[str, Path] = "data/NEU-CLS") -> Path:
             if not target_file.exists():
                 shutil.copy2(img_path, target_file)
 
-    # Cleanup zip if downloaded
-    if zip_file.exists():
-        zip_file.unlink()
+    # Cleanup temporary download directory created by this function.
+    if owned_temp_dir.exists():
+        shutil.rmtree(owned_temp_dir, ignore_errors=True)
 
     return dest_path
 
@@ -230,6 +243,7 @@ class NEUCLSDataset(Dataset):
         for c in candidates:
             if c.exists() and len(
                 list(c.glob("**/*.jpg"))
+                + list(c.glob("**/*.jpeg"))
                 + list(c.glob("**/*.bmp"))
                 + list(c.glob("**/*.png"))
             ) >= 1800:
@@ -283,8 +297,6 @@ def get_dataloaders(
     num_workers: int = 0,
     config_path: Optional[str] = None,
     auto_download: bool = True,
-    remap_task_labels: bool = False,
-    num_classes: Optional[int] = None,
 ) -> Tuple[DataLoader, DataLoader, DataLoader, List[str]]:
     """
     Creates train, cal, and test DataLoaders strictly respecting configs/splits.json.
@@ -299,8 +311,6 @@ def get_dataloaders(
         num_workers: Number of DataLoader subprocesses.
         config_path: Path to splits.json.
         auto_download: Whether to auto-download dataset if absent.
-        remap_task_labels: If True, remaps task_classes to 0..len(task_classes)-1.
-        num_classes: Optional number of classes (accepted for interface compatibility).
 
     Returns:
         (train_loader, cal_loader, test_loader, test_file_paths)
@@ -312,21 +322,13 @@ def get_dataloaders(
 
     seed_splits = splits_config["seeds"][seed_str]
 
-    allowed_label_fractions = (0.01, 0.05, 0.10, 1.0)
-    if not any(abs(label_fraction - f) < 1e-4 for f in allowed_label_fractions):
-        raise ValueError(
-            f"label_fraction={label_fraction} is not supported. "
-            f"Choose one of {allowed_label_fractions}."
-        )
-
-    if abs(label_fraction - 0.01) < 1e-4:
-        train_indices = seed_splits["subsets_train"]["1pct"]
-    elif abs(label_fraction - 0.05) < 1e-4:
-        train_indices = seed_splits["subsets_train"]["5pct"]
-    elif abs(label_fraction - 0.10) < 1e-4:
-        train_indices = seed_splits["subsets_train"]["10pct"]
-    else:
+    train_subsets = {0.01: "1pct", 0.05: "5pct", 0.10: "10pct"}
+    if label_fraction == 1.0:
         train_indices = seed_splits["train"]
+    elif label_fraction in train_subsets:
+        train_indices = seed_splits["subsets_train"][train_subsets[label_fraction]]
+    else:
+        raise ValueError(f"label_fraction={label_fraction} is not supported. Choose 0.01, 0.05, 0.10 or 1.0.")
 
     cal_indices = seed_splits["cal"]
     test_indices = seed_splits["test"]
@@ -337,15 +339,17 @@ def get_dataloaders(
         auto_download=auto_download,
     )
 
+    expected_files = splits_config.get("all_files")
+    if expected_files is not None:
+        actual_files = [sample[2] for sample in full_dataset.samples]
+        if actual_files != expected_files:
+            raise RuntimeError(
+                "Split Alignment Error: dataset file ordering on disk does not match "
+                "configs/splits.json['all_files']. Refusing to apply split indices."
+            )
+
     def filter_indices(indices: List[int]) -> List[int]:
-        if task_classes is None:
-            return indices
-        filtered = []
-        for idx in indices:
-            _, label, _ = full_dataset.samples[idx]
-            if label in task_classes:
-                filtered.append(idx)
-        return filtered
+        return [i for i in indices if task_classes is None or full_dataset.samples[i][1] in task_classes]
 
     train_indices = filter_indices(train_indices)
     cal_indices = filter_indices(cal_indices)
@@ -354,25 +358,6 @@ def get_dataloaders(
     train_subset = Subset(full_dataset, train_indices)
     cal_subset = Subset(full_dataset, cal_indices)
     test_subset = Subset(full_dataset, test_indices)
-
-    if remap_task_labels and task_classes is not None:
-        mapping = {cls_idx: i for i, cls_idx in enumerate(task_classes)}
-
-        class RemappedSubset(Dataset):
-            def __init__(self, subset: Subset, class_mapping: Dict[int, int]):
-                self.subset = subset
-                self.class_mapping = class_mapping
-
-            def __len__(self) -> int:
-                return len(self.subset)
-
-            def __getitem__(self, idx: int) -> Tuple[torch.Tensor, int]:
-                img, label = self.subset[idx]
-                return img, self.class_mapping.get(label, label)
-
-        train_subset = RemappedSubset(train_subset, mapping)
-        cal_subset = RemappedSubset(cal_subset, mapping)
-        test_subset = RemappedSubset(test_subset, mapping)
 
     test_files = [full_dataset.samples[i][2] for i in test_indices]
 

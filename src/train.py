@@ -11,11 +11,10 @@ from typing import Optional, Dict, Any, Tuple, List
 import numpy as np
 import torch
 import torch.nn as nn
-from torch.utils.data import DataLoader
 
 from src.data import get_dataloaders
 from src.model import TrustVisionCNN
-from src.eval import evaluate_all, fgsm_attack
+from src.eval import fgsm_attack
 
 
 def set_seed(seed: int = 42) -> None:
@@ -67,7 +66,6 @@ def train_cnn(
     label_fraction: float = 1.0,
     task_classes: Optional[List[int]] = None,
     num_classes: Optional[int] = None,
-    remap_task_labels: bool = False,
 ) -> Tuple[TrustVisionCNN, Dict[str, Any]]:
     """
     Trains TrustVisionCNN on NEU-CLS train split (1260 images or subset).
@@ -97,8 +95,7 @@ def train_cnn(
         root_dir: Path to NEU-CLS dataset.
         label_fraction: Proportion of training labels to use (0.01, 0.05, 0.10, 1.0).
         task_classes: Subset of classes to train on (e.g. [0, 1, 2] for S4 task 1).
-        num_classes: Number of classification head outputs (default: len(task_classes) if task_classes else 6).
-        remap_task_labels: If True, remaps task_classes to 0..len(task_classes)-1.
+        num_classes: Number of classification head outputs (default: 6, or the highest class of task_classes + 1).
 
     Returns:
         (trained_model, history_dict)
@@ -108,7 +105,7 @@ def train_cnn(
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     if num_classes is None:
-        num_classes = len(task_classes) if task_classes is not None else 6
+        num_classes = 6 if task_classes is None else max(task_classes) + 1
 
     print(
         f"[Train] Initializing dataloaders for seed={seed}, img_size=96, "
@@ -121,8 +118,6 @@ def train_cnn(
         img_size=96,
         label_fraction=label_fraction,
         task_classes=task_classes,
-        remap_task_labels=remap_task_labels,
-        num_classes=num_classes,
         auto_download=True,
     )
 
@@ -170,7 +165,9 @@ def train_cnn(
                     model.eval()
 
                     # 2. Random start perturbation inside [-adv_eps, adv_eps]
-                    if random_start:
+                    # Skip random_start for the Rademacher noise control so the
+                    # perturbation is genuinely +/- adv_eps (not half-clamped).
+                    if random_start and perturbation != "noise":
                         alpha = adv_eps
                         delta = torch.empty_like(target_imgs).uniform_(-alpha, alpha)
                         adv_init = torch.clamp(target_imgs + delta, 0.0, 1.0)
@@ -228,6 +225,8 @@ def train_cnn(
             correct += (preds == batch_lbls).sum().item()
             total += batch_imgs.size(0)
 
+        if total == 0:
+            raise ValueError("Training DataLoader is empty.")
         scheduler.step()
         epoch_loss = total_loss / total
         epoch_acc = correct / total
@@ -254,9 +253,14 @@ if __name__ == "__main__":
     parser.add_argument("--epochs", type=int, default=15)
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--lr", type=float, default=1e-3)
+    parser.add_argument("--weight-decay", type=float, default=1e-4)
     parser.add_argument("--save-path", type=str, default="checkpoints/cnn_base_seed42.pt")
+    parser.add_argument("--root-dir", type=str, default="data/NEU-CLS")
     parser.add_argument("--adversarial", action="store_true")
     parser.add_argument("--adv-eps", type=float, default=0.03)
+    parser.add_argument("--adv-ratio", type=float, default=0.5)
+    parser.add_argument("--no-random-start", action="store_true")
+    parser.add_argument("--perturbation", choices=["fgsm", "noise"], default="fgsm")
     parser.add_argument("--augment", action="store_true",
                         help="appliquer flips + jitter photométrique (baseline augmentation)")
     parser.add_argument("--label-fraction", type=float, default=1.0)
@@ -273,9 +277,14 @@ if __name__ == "__main__":
         epochs=args.epochs,
         batch_size=args.batch_size,
         lr=args.lr,
+        weight_decay=args.weight_decay,
         save_path=args.save_path,
+        root_dir=args.root_dir,
         adversarial=args.adversarial,
         adv_eps=args.adv_eps,
+        adv_ratio=args.adv_ratio,
+        random_start=not args.no_random_start,
+        perturbation=args.perturbation,
         augment=args.augment,
         label_fraction=args.label_fraction,
         task_classes=task_classes,

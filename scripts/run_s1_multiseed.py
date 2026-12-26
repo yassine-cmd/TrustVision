@@ -31,10 +31,11 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import sys
 import time
 from pathlib import Path
 from statistics import mean, stdev
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, Optional, Sequence, Tuple
 
 import matplotlib
 
@@ -42,6 +43,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import torch
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from src.data import get_dataloaders
 from src.run_member_c import train_supervised_fraction
@@ -60,24 +65,46 @@ def t_critical(n: int) -> float:
     return T_CRIT_95.get(df, 1.96)
 
 
-def summarize(values: Sequence[float]) -> Dict[str, Any]:
-    """Mean, sample std, and 95 % t-based CI for a small seed sample."""
+def clamp_ci(
+    low: float,
+    high: float,
+    bounds: Optional[Tuple[Optional[float], Optional[float]]] = (0.0, 1.0),
+) -> Tuple[float, float]:
+    """Clamp a confidence interval endpoint pair to valid metric bounds."""
+    if bounds is not None:
+        lo_bound, hi_bound = bounds
+        if lo_bound is not None:
+            low = max(lo_bound, low)
+            high = max(lo_bound, high)
+        if hi_bound is not None:
+            low = min(hi_bound, low)
+            high = min(hi_bound, high)
+    return low, high
+
+
+def summarize(
+    values: Sequence[float],
+    bounds: Optional[Tuple[Optional[float], Optional[float]]] = (0.0, 1.0),
+) -> Dict[str, Any]:
+    """Mean, sample std, and bounded 95 % t-based CI for a small seed sample."""
     clean = [float(v) for v in values if v is not None and math.isfinite(float(v))]
     n = len(clean)
     if n == 0:
         return {"values": [], "n": 0, "mean": None, "std": None, "ci95_low": None, "ci95_high": None}
     avg = mean(clean)
     if n == 1:
-        return {"values": clean, "n": 1, "mean": avg, "std": 0.0, "ci95_low": avg, "ci95_high": avg}
+        lo, hi = clamp_ci(avg, avg, bounds)
+        return {"values": clean, "n": 1, "mean": avg, "std": 0.0, "ci95_low": lo, "ci95_high": hi}
     sd = stdev(clean)
     half = t_critical(n) * sd / math.sqrt(n)
+    lo, hi = clamp_ci(avg - half, avg + half, bounds)
     return {
         "values": [round(v, 6) for v in clean],
         "n": n,
         "mean": round(avg, 6),
         "std": round(sd, 6),
-        "ci95_low": round(avg - half, 6),
-        "ci95_high": round(avg + half, 6),
+        "ci95_low": round(lo, 6),
+        "ci95_high": round(hi, 6),
     }
 
 
@@ -104,9 +131,9 @@ def run_seed(
 ) -> Dict[str, Any]:
     """Runs SimCLR pre-training (if needed) and both 1/5 % evaluations."""
     if seed == 42:
-        backbone_path = Path("checkpoints/simclr_backbone_6cls.pt")
+        backbone_path = REPO_ROOT / "checkpoints/simclr_backbone_6cls.pt"
     else:
-        backbone_path = Path(f"checkpoints/simclr_backbone_6cls_seed{seed}.pt")
+        backbone_path = REPO_ROOT / f"checkpoints/simclr_backbone_6cls_seed{seed}.pt"
 
     if force_pretrain or not backbone_path.exists():
         print(f"[multi-seed {seed}] Pre-training SimCLR ({simclr_epochs} epochs)...")
@@ -116,7 +143,6 @@ def run_seed(
             seed=seed,
             img_size=96,
             label_fraction=1.0,
-            num_classes=6,
             auto_download=True,
         )
         simclr_pretrain(
@@ -161,7 +187,7 @@ def run_seed(
         scratch_metrics[fraction_key(fraction)] = metrics
 
     return {
-        "backbone": str(backbone_path.as_posix()),
+        "backbone": str(backbone_path.relative_to(REPO_ROOT).as_posix()),
         "simclr": simclr_metrics,
         "supervised_from_scratch": scratch_metrics,
     }
@@ -180,12 +206,12 @@ def collect_aggregates(
             source = "simclr" if method == "simclr" else "supervised_from_scratch"
             rows = [per_seed[str(seed)][source][key] for seed in seeds]
             aggregates[key][method] = {
-                "acc": summarize([row["acc"] for row in rows]),
-                "macro_f1": summarize([row["macro_f1"] for row in rows]),
-                "ece": summarize([calibrated_or_raw(row, "ece") for row in rows]),
-                "nll": summarize([calibrated_or_raw(row, "nll") for row in rows]),
-                "brier": summarize([calibrated_or_raw(row, "brier") for row in rows]),
-                "rob_acc_003": summarize([row["rob_acc_003"] for row in rows]),
+                "acc": summarize([row["acc"] for row in rows], bounds=(0.0, 1.0)),
+                "macro_f1": summarize([row["macro_f1"] for row in rows], bounds=(0.0, 1.0)),
+                "ece": summarize([calibrated_or_raw(row, "ece") for row in rows], bounds=(0.0, 1.0)),
+                "nll": summarize([calibrated_or_raw(row, "nll") for row in rows], bounds=(0.0, None)),
+                "brier": summarize([calibrated_or_raw(row, "brier") for row in rows], bounds=(0.0, 1.0)),
+                "rob_acc_003": summarize([row["rob_acc_003"] for row in rows], bounds=(0.0, 1.0)),
             }
     return aggregates
 
@@ -204,7 +230,7 @@ def collect_paired_delta(
             - per_seed[str(seed)]["supervised_from_scratch"][key]["acc"]
             for seed in seeds
         ]
-        paired[key] = {"acc_delta": summarize(deltas)}
+        paired[key] = {"acc_delta": summarize(deltas, bounds=(-1.0, 1.0))}
     return paired
 
 
@@ -220,9 +246,12 @@ def plot_ci(aggregates: Dict[str, Any], fractions: Sequence[float], out_path: Pa
         (width / 2, "scratch", "#d62728", "CNN from scratch"),
     ):
         means = [aggregates[k][method]["acc"]["mean"] * 100 for k in keys]
-        lows = [aggregates[k][method]["acc"]["ci95_low"] * 100 for k in keys]
-        highs = [aggregates[k][method]["acc"]["ci95_high"] * 100 for k in keys]
-        errors = [[m - lo for m, lo in zip(means, lows)], [hi - m for m, hi in zip(means, highs)]]
+        lows = [max(0.0, aggregates[k][method]["acc"]["ci95_low"] * 100) for k in keys]
+        highs = [min(100.0, aggregates[k][method]["acc"]["ci95_high"] * 100) for k in keys]
+        errors = [
+            [max(0.0, m - lo) for m, lo in zip(means, lows)],
+            [max(0.0, hi - m) for m, hi in zip(means, highs)],
+        ]
         ax.bar(x + offset, means, width, yerr=errors, capsize=5, color=color, label=label)
 
     ax.set_xticks(x)
@@ -259,6 +288,10 @@ def main() -> int:
     print(f"[multi-seed] Device: {device}")
     start = time.time()
 
+    root_dir = str(REPO_ROOT / args.root_dir)
+    out = REPO_ROOT / args.out
+    figure_path = REPO_ROOT / args.figure
+
     per_seed: Dict[str, Any] = {}
     for seed in args.seeds:
         per_seed[str(seed)] = run_seed(
@@ -270,7 +303,7 @@ def main() -> int:
             args.scratch_batch_size,
             args.lr,
             args.temperature,
-            args.root_dir,
+            root_dir,
             args.force_pretrain,
             device,
         )
@@ -279,7 +312,7 @@ def main() -> int:
     paired = collect_paired_delta(per_seed, args.fractions, args.seeds)
 
     reference_check: Dict[str, Any] = {"checked": False}
-    reference_path = Path("results/s1_simclr.json")
+    reference_path = REPO_ROOT / "results/s1_simclr.json"
     if "42" in per_seed and reference_path.exists():
         reference = json.loads(reference_path.read_text(encoding="utf-8"))
         details = {}
@@ -308,7 +341,10 @@ def main() -> int:
         ),
         "seeds": list(args.seeds),
         "fractions": [fraction_key(f) for f in args.fractions],
-        "ci_method": "Mean +/- t(0.975, n-1) * s / sqrt(n); n=3 seeds, df=2 (t=4.303).",
+        "ci_method": (
+            "Mean +/- t(0.975, n-1) * s / sqrt(n); n=3 seeds, df=2 (t=4.303); "
+            "clamped to [0, 1] for bounded metrics, [0, +inf) for NLL, and [-1, 1] for paired deltas."
+        ),
         "runtime_seconds": elapsed,
         "backbones": {seed: per_seed[str(seed)]["backbone"] for seed in args.seeds},
         "per_seed": per_seed,
@@ -317,12 +353,11 @@ def main() -> int:
         "seed42_reference_check": reference_check,
     }
 
-    out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     print(f"[multi-seed] Results saved to {out}")
 
-    plot_ci(aggregates, args.fractions, Path(args.figure))
+    plot_ci(aggregates, args.fractions, figure_path)
     print(f"[multi-seed] Runtime: {elapsed:.1f} s")
 
     for key in payload["fractions"]:

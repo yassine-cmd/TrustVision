@@ -38,6 +38,8 @@ export class Viewer {
     this.labels = true;
     this.accum = 0;
     this.dirty = true;
+    this.hmiDirty = true;
+    this.disposed = false;
     this.view = 'overview';
     this.height = VIEWS.overview.height;
     this.width = VIEWS.overview.width;
@@ -53,10 +55,11 @@ export class Viewer {
     this.renderer.shadowMap.type = T.PCFShadowMap;
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5));
     this.renderer.domElement.setAttribute('aria-label', 'Poste 3D interactif de contrôle qualité et de tri');
-    this.renderer.domElement.addEventListener('webglcontextlost', (event) => {
+    this._onContextLost = (event) => {
       event.preventDefault(); this.playing = false;
       host.dispatchEvent(new Event('viewercontextlost'));
-    });
+    };
+    this.renderer.domElement.addEventListener('webglcontextlost', this._onContextLost);
     host.appendChild(this.renderer.domElement);
     this.perspCamera = new T.PerspectiveCamera(40, 1, .2, 60);
     this.orthoCamera = new T.OrthographicCamera(-5, 5, 3, -3, .05, 65);
@@ -80,7 +83,8 @@ export class Viewer {
     this.orbit.minDistance = 0.8;
 
     // Prevent browser context menu on canvas so right-click panning works cleanly
-    this.renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
+    this._onContextMenu = (e) => e.preventDefault();
+    this.renderer.domElement.addEventListener('contextmenu', this._onContextMenu);
 
     // Configure mouse and touch bindings:
     // Left click = Orbit / Rotate, Right click = Pan, Middle click = Pan
@@ -117,7 +121,33 @@ export class Viewer {
       this.time = now;
       this.tick(dt);
     });
-    document.addEventListener('visibilitychange', () => { this.time = performance.now(); });
+    this._onVisibilityChange = () => { this.time = performance.now(); };
+    document.addEventListener('visibilitychange', this._onVisibilityChange);
+  }
+
+  markHmiDirty() {
+    this.hmiDirty = true;
+    this.dirty = true;
+  }
+
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.playing = false;
+    this.renderer.setAnimationLoop(null);
+    this.observer?.disconnect();
+    document.removeEventListener('visibilitychange', this._onVisibilityChange);
+    this.renderer.domElement.removeEventListener('webglcontextlost', this._onContextLost);
+    this.renderer.domElement.removeEventListener('contextmenu', this._onContextMenu);
+    this.bridge?.cancel();
+    this.orbit?.dispose();
+    this.cell?.dispose?.();
+    if (this.scene.environment) {
+      this.scene.environment.dispose();
+      this.scene.environment = null;
+    }
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
   }
 
   async request(capture) {
@@ -246,7 +276,8 @@ export class Viewer {
     if (!this.playing && !this.dirty && !force) return;
     this.dirty = false;
     const a = this.playing ? clamp(this.accum / STEP, 0, 1) : this.freeze ?? 1;
-    this.cell.sync(this.machine, a, this.diagrams, this.view);
+    this.cell.sync(this.machine, a, this.diagrams, this.view, this.hmiDirty || force);
+    this.hmiDirty = false;
     if (this.machine.scan) this.raster.sample(this.machine.scan);
     this.camera.updateMatrixWorld();
     this.renderMarks();

@@ -8,20 +8,30 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import torch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from scripts.calibrate_line_threshold import threshold_above_worst_error
 from src.factory_api import CLASS_CODES, TAU_GATE, LineInspector, add_predict_route, decode_data_url, route
+from src.second_opinion import ClipSecondOpinion
 
 ROOT = Path(__file__).resolve().parents[1]
 SCENE = ROOT / "factory_line/industrial-machine-vision-scene/src"
 
 
+class StubClip:
+    """Stands in for CLIP, whose weights are not available offline."""
+
+    def predict(self, image):
+        return {"predicted_class": "pitted_surface", "confidence": 0.9}
+
+
 @pytest.fixture(scope="module")
 def client():
     app = FastAPI()
-    add_predict_route(app, LineInspector(ROOT))
+    add_predict_route(app, LineInspector(ROOT, second_opinion=StubClip()))
     return TestClient(app)
 
 
@@ -47,6 +57,7 @@ def test_live_decisions_match_the_stored_ones(client, plates):
         assert body["predictedClass"] == plate["pred_code"], plate["filename"]
         assert body["confidence"] == pytest.approx(plate["confidence"], abs=2e-3)
         assert body["disposition"] == plate["disposition"]
+        assert (body["secondOpinion"] is None) == (plate["second_opinion"] is None)
         assert len(body["heatmap"]["values"]) == 28 * 28
         assert body["latencyMs"] > 0
 
@@ -56,6 +67,35 @@ def test_noise_is_sent_to_the_operator(client):
     body = client.post("/predict", json={"captureId": "1:1", "imageDataUrl": png_url(noise)}).json()
     assert body["isOod"] is True
     assert body["disposition"] == "review"
+    assert body["secondOpinion"] is None
+
+
+def test_the_line_keeps_working_without_clip():
+    class NoClip:
+        def predict(self, image):
+            raise OSError("weights not downloaded")
+
+    inspector = LineInspector(ROOT, second_opinion=NoClip())
+    assert inspector._ask_clip(Image.new("RGB", (200, 200))) is None
+
+
+def test_threshold_is_just_above_the_worst_calibration_mistake():
+    confidence = torch.tensor([0.99, 0.9655, 0.80, 0.60])
+    correct = torch.tensor([True, False, True, False])
+    assert threshold_above_worst_error(confidence, correct) == 0.97
+    saved = json.loads((ROOT / "results/line_threshold.json").read_text(encoding="utf-8"))
+    assert saved["worst_mistake_confidence"] < saved["threshold"] == TAU_GATE
+
+
+@pytest.mark.network
+def test_clip_gives_the_stored_second_opinions(plates):
+    clip = ClipSecondOpinion(ROOT)
+    asked = [p for p in plates if p.get("second_opinion")]
+    assert asked
+    for plate in asked:
+        opinion = clip.predict(decode_data_url(plate["data_uri"]))
+        assert CLASS_CODES[opinion["predicted_class"]] == plate["second_opinion"]["predictedClass"]
+        assert opinion["confidence"] == pytest.approx(plate["second_opinion"]["confidence"], abs=2e-3)
 
 
 @pytest.mark.parametrize("url", ["", "hello", "data:image/png;base64,AAAA", "data:text/html;base64,AAAA"])
@@ -90,6 +130,16 @@ def test_app_serves_the_line_and_the_model():
     page = TestClient(app).get("/factory-line")
     assert page.status_code == 200
     assert page.headers["cache-control"] == "no-cache"
+
+
+def test_app_serves_head_factory_line():
+    from src.gradio_app import create_app
+
+    app = create_app(ROOT)
+    head = TestClient(app).head("/factory-line")
+    assert head.status_code == 200
+    assert head.headers["cache-control"] == "no-cache"
+    assert head.headers["content-type"].startswith("text/html")
 
 
 def test_the_button_opens_the_line_instead_of_downloading_it():

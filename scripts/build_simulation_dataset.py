@@ -57,6 +57,7 @@ def build_catalog(inspector: LineInspector):
                 "confidence": result["confidence"],
                 "disposition": result["disposition"],
                 "is_ood": result["isOod"],
+                "second_opinion": result["secondOpinion"],
                 "heatmap": result["heatmap"],
                 "data_uri": data_uri(raw),
             }
@@ -93,6 +94,9 @@ def summarize(catalog):
     items = [x for group in catalog.values() for x in group]
     errors = [x for x in items if x["pred_code"] != x["gt_code"]]
     auto = [x for x in items if x["disposition"] == "reject"]
+    asked = [x for x in items if x["second_opinion"]]
+    clip_right = [x for x in asked if x["second_opinion"]["predictedClass"] == x["gt_code"]]
+    cnn_right = [x for x in asked if x["pred_code"] == x["gt_code"]]
     return {
         "split": "test, seed 42",
         "threshold": TAU_GATE,
@@ -107,30 +111,37 @@ def summarize(catalog):
             name: round(sum(x["disposition"] == "reject" for x in group) / len(group), 4)
             for name, group in catalog.items()
         },
+        "clip_second_opinion": {
+            "asked": len(asked),
+            "cnn_correct": len(cnn_right),
+            "clip_correct": len(clip_right),
+            "cnn_errors_corrected": sum(x["pred_code"] != x["gt_code"] for x in clip_right),
+            "both_wrong": sum(
+                x["pred_code"] != x["gt_code"] and x["second_opinion"]["predictedClass"] != x["gt_code"] for x in asked
+            ),
+        },
     }
 
 
 def select_plates(catalog, ref):
-    """24 plates: clear defects, uncertain ones, one real model error, 7 references."""
+    """24 plates: clear defects, uncertain ones, one real model error (the first stop), 7 references."""
 
     def top(name, i):
         return catalog[name][i]
 
     def unsure(name):
         return next(
-            x
-            for x in catalog[name]
-            if x["disposition"] == "review" and x["confidence"] < 0.90 and x["pred_code"] == x["gt_code"]
+            x for x in catalog[name] if x["disposition"] == "review" and x["confidence"] < 0.90 and x["pred_code"] == x["gt_code"]
         )
 
     error = next(x for x in catalog["pitted_surface"] if x["pred_code"] != x["gt_code"])
     return [
-        ref, top("scratches", 0), ref, unsure("pitted_surface"),
+        ref, top("scratches", 0), ref, error,
         top("patches", 0), top("rolled-in_scale", 0), ref, top("crazing", 0),
         top("inclusion", 0), unsure("inclusion"), ref, top("pitted_surface", 0),
         top("scratches", 1), ref, top("rolled-in_scale", 1), unsure("patches"),
         top("crazing", 1), ref, top("inclusion", 1), top("patches", 1),
-        error, ref, top("scratches", 2), top("crazing", 2),
+        unsure("pitted_surface"), ref, top("scratches", 2), top("crazing", 2),
     ]  # fmt: skip
 
 

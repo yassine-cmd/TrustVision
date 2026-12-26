@@ -29,6 +29,7 @@ modifies src/ or any previously published result file.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -41,8 +42,10 @@ import torch.nn.functional as F
 from scipy.stats import binomtest
 from sklearn.metrics import confusion_matrix, f1_score
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT))
+REPO_ROOT = Path(__file__).resolve().parents[1]
+ROOT = REPO_ROOT
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 from src.data import get_dataloaders
 from src.eval import (
@@ -56,11 +59,12 @@ from src.member_c_utils import fit_temperature_and_evaluate
 from src.train import train_cnn
 from src.xai_cal_adv import GradCAM, compute_intra_pipeline_stability
 
-DATA = ROOT / "data" / "NEU-CLS"
-CKPT = ROOT / "checkpoints"
-OUT = ROOT / "results" / "q3"
+DATA = REPO_ROOT / "data" / "NEU-CLS"
+CKPT = REPO_ROOT / "checkpoints"
+OUT = REPO_ROOT / "results" / "q3"
+SPLITS_PATH = REPO_ROOT / "configs" / "splits.json"
 
-DEVICE = torch.device("cpu")
+DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 EPS = 0.03
 EPSILONS = [0.0, 0.001, 0.002, 0.005, 0.01, 0.02, 0.03, 0.05, 0.10]
 BOOTSTRAP_N = 2000
@@ -97,11 +101,67 @@ def to_py(obj):
     return obj
 
 
+def file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def splits_sha256() -> str:
+    if not SPLITS_PATH.exists():
+        raise FileNotFoundError(f"Missing splits file: {SPLITS_PATH}")
+    return file_sha256(SPLITS_PATH)
+
+
+def load_s2_calibrated_temperature() -> float | None:
+    s2_path = REPO_ROOT / "results" / "s2_calibration.json"
+    if not s2_path.exists():
+        return None
+    data = json.loads(s2_path.read_text(encoding="utf-8"))
+    return float(data["temperature_scaling"]["optimal_temperature_T"])
+
+
+def build_cache_meta(checkpoints: list[Path], extra: dict | None = None) -> dict:
+    ckpt_hashes = {}
+    for ckpt in sorted(checkpoints, key=lambda p: p.name):
+        if ckpt.exists():
+            ckpt_hashes[ckpt.name] = file_sha256(ckpt)
+    meta = {
+        "splits_sha256": splits_sha256(),
+        "checkpoints_sha256": ckpt_hashes,
+    }
+    if extra is not None:
+        meta["config"] = extra
+    return meta
+
+
+def cache_meta_matches(payload: dict, expected_meta: dict, label: str) -> bool:
+    cached = payload.get("cache_meta")
+    if not isinstance(cached, dict):
+        print(
+            f"[cache] {label}: missing cache_meta (splits/checkpoint fingerprint); recomputing.",
+            flush=True,
+        )
+        return False
+    if cached.get("splits_sha256") != expected_meta["splits_sha256"]:
+        print(f"[cache] {label}: splits_sha256 mismatch; recomputing.", flush=True)
+        return False
+    if cached.get("checkpoints_sha256") != expected_meta["checkpoints_sha256"]:
+        print(f"[cache] {label}: checkpoint SHA-256 mismatch; recomputing.", flush=True)
+        return False
+    if expected_meta.get("config") is not None and cached.get("config") != expected_meta["config"]:
+        print(f"[cache] {label}: config mismatch; recomputing.", flush=True)
+        return False
+    return True
+
+
 def dump(name: str, payload: dict) -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     path = OUT / name
     path.write_text(json.dumps(to_py(payload), indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"  wrote {path.relative_to(ROOT)}", flush=True)
+    print(f"  wrote {path.relative_to(REPO_ROOT)}", flush=True)
 
 
 def loaders(seed: int):
@@ -300,7 +360,7 @@ def metric_block(probs, labels, preds):
 
 
 def fit_temperature(logits, labels) -> float:
-    return float(TemperatureScaler().fit(logits, labels, max_iter=200))
+    return float(TemperatureScaler().fit(logits, labels))
 
 
 # --------------------------------------------------------------------------- #
@@ -312,6 +372,7 @@ def stage_main():
     result = {
         "protocol": {
             "seed": 42,
+            "splits_sha256": splits_sha256(),
             "test_size": len(test_loader.dataset),
             "cal_size": len(cal_loader.dataset),
             "attack": "single-step FGSM on raw model logits, images in [0,1]",
@@ -320,6 +381,10 @@ def stage_main():
             "bootstrap_resamples": BOOTSTRAP_N,
             "device": str(DEVICE),
         },
+        "cache_meta": build_cache_meta(
+            list(MODEL_PATHS.values()),
+            extra={"eps": EPS, "epsilons": EPSILONS, "bootstrap_n": BOOTSTRAP_N},
+        ),
         "models": {},
     }
 
@@ -333,7 +398,7 @@ def stage_main():
         clean_preds[name], clean_labels = probs.argmax(1).numpy(), labels.numpy()
 
         calibrated = fit_temperature_and_evaluate(
-            model, cal_loader, test_loader, device=DEVICE, max_iter=200
+            model, cal_loader, test_loader, device=DEVICE
         )
         calibrated.pop("confusion_matrix", None)
         calibrated.pop("bin_stats", None)
@@ -461,11 +526,21 @@ def stage_xai():
 def stage_posthoc():
     print("[extra] post-hoc calibration under attack", flush=True)
     _, cal_loader, test_loader, _ = loaders(42)
-    posthoc = {"eps": EPS, "models": {}}
+    s2_ref_t = load_s2_calibrated_temperature()
+    posthoc = {
+        "eps": EPS,
+        "splits_sha256": splits_sha256(),
+        "s2_calibration_json_T": s2_ref_t,
+        "models": {},
+    }
     for name, path in MODEL_PATHS.items():
         model = load_model(path)
-        cal_logits, cal_labels = collect_clean(model, cal_loader)
-        t_clean = fit_temperature(cal_logits, cal_labels)
+        # Use the exact same fit_temperature_and_evaluate path as stage_main/stage_multiseed
+        # so T_clean stays consistent across audit.json and posthoc_attack.json.
+        cal_eval = fit_temperature_and_evaluate(
+            model, cal_loader, test_loader, device=DEVICE
+        )
+        t_clean = float(cal_eval["temperature"])
         _, adv_labels, adv_logits = collect_adv(model, test_loader, EPS)
         t_oracle = fit_temperature(adv_logits, adv_labels)
         posthoc["models"][name] = {
@@ -558,6 +633,8 @@ def stage_strong():
                 )
                 entry[label] = metric_block(F.softmax(logits, 1), labels, preds)
             result["splits"][str(seed)][key] = entry
+    ckpts = [CKPT / f"{stem}_seed{s}.pt" for s in (42, 123, 999) for stem in ("cnn_base", "cnn_adv")]
+    result["cache_meta"] = build_cache_meta(ckpts, extra={"eps": EPS, "pgd": result["pgd"]})
     dump("strong_attack.json", result)
 
 
@@ -613,6 +690,10 @@ def stage_variants():
             )
             entry[label] = metric_block(F.softmax(adv_logits, 1), labels, preds)
         result["variants"][name] = entry
+    result["cache_meta"] = build_cache_meta(
+        [spec["path"] for spec in VARIANTS.values()],
+        extra={"eps": EPS, "seed": 42},
+    )
     dump("variants.json", result)
 
 
@@ -649,7 +730,7 @@ def evaluate_split(seed: int):
         raw = metric_block(probs, labels, probs.argmax(1))
 
         calibrated = fit_temperature_and_evaluate(
-            model, cal_loader, test_loader, device=DEVICE, max_iter=200
+            model, cal_loader, test_loader, device=DEVICE
         )
         calibrated.pop("confusion_matrix", None)
         calibrated.pop("bin_stats", None)
@@ -672,7 +753,7 @@ def evaluate_split(seed: int):
     return result
 
 
-def stage_multiseed():
+def stage_multiseed(use_cache: bool = True):
     print("[multiseed] splits 123 and 999", flush=True)
     per_seed = {}
     for seed in (123, 999):
@@ -686,14 +767,25 @@ def stage_multiseed():
         "ece_raw": {"S2": [], "S3": []},
         "ece_cal": {"S2": [], "S3": []},
     }
-    if audit_path.exists():
+    seed42_entry = None
+    if use_cache and audit_path.exists():
         audit = json.loads(audit_path.read_text(encoding="utf-8"))
-        for tag, key in [("S2_CNN_Base", "S2"), ("S3_CNN_Adv", "S3")]:
-            entry = audit["models"][tag]
-            aggregates["clean_acc"][key].append(entry["raw"]["accuracy"])
-            aggregates["robust_acc"][key].append(entry["robust_at_0.03"]["accuracy"])
-            aggregates["ece_raw"][key].append(entry["raw"]["ece"])
-            aggregates["ece_cal"][key].append(entry["calibrated"]["ece"])
+        expected_meta = build_cache_meta(
+            list(MODEL_PATHS.values()),
+            extra={"eps": EPS, "epsilons": EPSILONS, "bootstrap_n": BOOTSTRAP_N},
+        )
+        if cache_meta_matches(audit, expected_meta, "audit.json"):
+            seed42_entry = audit["models"]
+    if seed42_entry is None:
+        print("[multiseed] evaluating seed 42 directly (no-cache or fingerprint mismatch)", flush=True)
+        seed42_entry = evaluate_split(42)
+
+    for tag, key in [("S2_CNN_Base", "S2"), ("S3_CNN_Adv", "S3")]:
+        entry = seed42_entry[tag]
+        aggregates["clean_acc"][key].append(entry["raw"]["accuracy"])
+        aggregates["robust_acc"][key].append(entry["robust_at_0.03"]["accuracy"])
+        aggregates["ece_raw"][key].append(entry["raw"]["ece"])
+        aggregates["ece_cal"][key].append(entry["calibrated"]["ece"])
     for seed in (123, 999):
         for tag, key in [("S2_CNN_Base", "S2"), ("S3_CNN_Adv", "S3")]:
             entry = per_seed[f"seed_{seed}"][tag]
@@ -717,7 +809,15 @@ def stage_multiseed():
             "per_split_S2": [round(float(v), 4) for v in s2],
             "per_split_S3": [round(float(v), 4) for v in s3],
         }
-    dump("multiseed.json", {"per_seed": per_seed, "summary": summary})
+    ckpts = [CKPT / f"{stem}_seed{s}.pt" for s in (42, 123, 999) for stem in ("cnn_base", "cnn_adv")]
+    dump(
+        "multiseed.json",
+        {
+            "cache_meta": build_cache_meta(ckpts, extra={"eps": EPS, "seeds": [42, 123, 999]}),
+            "per_seed": per_seed,
+            "summary": summary,
+        },
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -729,14 +829,19 @@ def main():
         default="all",
         help="which experiment group to run",
     )
+    parser.add_argument(
+        "--no-cache",
+        action="store_true",
+        help="ignore cached audit.json when aggregating multi-seed results",
+    )
     args = parser.parse_args()
-    os.chdir(ROOT)
+    os.chdir(REPO_ROOT)
     t0 = time.perf_counter()
     if args.stage in ("main", "all"):
         stage_main()
     # `multiseed` first: it trains the 123/999 checkpoints that `extra` reads.
     if args.stage in ("multiseed", "all"):
-        stage_multiseed()
+        stage_multiseed(use_cache=not args.no_cache)
     if args.stage in ("extra", "all"):
         stage_extra()
         stage_xai()

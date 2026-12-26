@@ -4,20 +4,20 @@ import { Viewer } from './scene/viewer.js';
 
 const $ = (id) => document.getElementById(id);
 const digits = (value, n = 2) => String(value).padStart(n, '0');
-const number = new Intl.NumberFormat('en-US');
+const number = new Intl.NumberFormat('fr-FR');
 const buttons = Array.from(document.querySelectorAll('.view-button'));
 const viewCopy = {
-  overview: ['Contrôle surfacique', 'Convoyage de tôles et vision industrielle', 'VUE GÉNÉRALE'],
-  infeed: ['Alimentation par ventouses', 'Portique bi-axe et chaînes porte-câbles articulées', 'ALIMENTATION'],
-  optics: ['Optique linéaire', 'Caméra linéaire simulée, axe vertical et éclairage rasant sombre', 'OPTIQUE'],
-  sensors: ['Détection & codeur', 'Barrage photoélectrique et roue codeuse d\'incrément', 'CAPTEURS'],
-  reject: ['Tri pneumatique', 'Arrêt indexé, vérin guidé et aiguillage par gravité', 'TRI'],
-  bay1: ['Baie 1 : Ébavurage & Polissage', 'Poste d\'éjection pour rayures et incrustations', 'BAIE 1 : RETOUCHE'],
-  bay2: ['Baie 2 : Alerte Usure Cylindres', 'Poste d\'éjection pour piqûres et calamine', 'BAIE 2 : OUTILLAGE'],
-  bay3: ['Baie 3 : Rebut Refusion Four', 'Poste d\'éjection pour faïençage et inclusions', 'BAIE 3 : REBUT'],
-  terminal: ['Pupitre opérateur', 'Poste de supervision avec télémétrie en direct et Grad-CAM', 'PUPITRE'],
-  top: ['Vue d\'implantation', 'Plan d\'ensemble du convoyeur et des voies de sortie', 'PLAN'],
-  outfeed: ['Évacuation', 'Train de rouleaux libres et zone de réception', 'SORTIE'],
+  overview: ['Cellule de Contrôle & Tri Multi-Baies', 'Contrôle optique surfacique haute cadence et aiguillage pneumatique'],
+  infeed: ['Alimentation par ventouses', 'Portique bi-axe et chaînes porte-câbles articulées'],
+  optics: ['Optique linéaire', 'Caméra linéaire simulée, axe vertical et éclairage rasant sombre'],
+  sensors: ['Détection & codeur', 'Barrage photoélectrique et roue codeuse d\'incrément'],
+  reject: ['Tri pneumatique', 'Arrêt indexé, vérin guidé et aiguillage par gravité'],
+  bay1: ['Baie 1 : Ébavurage & Polissage', 'Poste d\'éjection pour rayures et incrustations'],
+  bay2: ['Baie 2 : Alerte Usure Cylindres', 'Poste d\'éjection pour piqûres et calamine'],
+  bay3: ['Baie 3 : Rebut Refusion Four', 'Poste d\'éjection pour faïençage et inclusions'],
+  terminal: ['Pupitre opérateur', 'Poste de supervision avec télémétrie en direct et Grad-CAM'],
+  top: ['Vue d\'implantation', 'Plan d\'ensemble du convoyeur et des voies de sortie'],
+  outfeed: ['Évacuation', 'Train de rouleaux libres et zone de réception'],
 };
 
 const tauText = `${(TAU_GATE * 100).toFixed(2)}%`;
@@ -29,18 +29,30 @@ function describe(result) {
   return CLASSES[result.predictedClass] ?? 'Classe inconnue';
 }
 
+const formatConfidence = (value) => (Number.isFinite(value) ? `${(value * 100).toFixed(2)}%` : 'N/A');
+
+function clipOpinion({ secondOpinion }) {
+  return secondOpinion ? `${CLASSES[secondOpinion.predictedClass]} (${formatConfidence(secondOpinion.confidence)})` : '';
+}
+
+const clipDisagrees = ({ secondOpinion, predictedClass }) => Boolean(secondOpinion) && secondOpinion.predictedClass !== predictedClass;
+
 function reviewReason(result) {
   if (result.source === 'error') return result.message;
   if (result.isOod) return 'Image hors distribution';
-  return `Confiance ${(result.confidence * 100).toFixed(2)}% < seuil ${tauText}`;
+  if (!Number.isFinite(result.confidence)) return `Confiance indisponible (< seuil ${tauText})`;
+  return `Confiance ${formatConfidence(result.confidence)} < seuil ${tauText}`;
 }
+
+const labelCheck = (result, plate) => (result.predictedClass === plate.code ? 'étiquette identique' : `étiquette réelle : ${CLASSES[plate.code]}`);
 
 function details(result, plate) {
   if (result.source === 'reference') return 'Plaque unie générée : NEU-CLS ne contient pas d\'acier sain';
   if (result.source === 'error') return result.message;
-  const parts = [result.source === 'http' ? 'Modèle S2' : 'Résultat pré-calculé', `confiance ${(result.confidence * 100).toFixed(2)}%`];
+  if (result.followedClip) return `Avis de CLIP suivi par l'opérateur · ${labelCheck(result, plate)}`;
+  const parts = [result.source === 'http' ? 'Modèle S2' : 'Résultat pré-calculé', `confiance ${formatConfidence(result.confidence)}`];
   if (result.latency !== null) parts.push(`${Math.round(result.latency)} ms`);
-  parts.push(result.predictedClass === plate.code ? 'étiquette identique' : `étiquette réelle : ${CLASSES[plate.code]}`);
+  parts.push(labelCheck(result, plate));
   return parts.join(' · ');
 }
 
@@ -152,7 +164,7 @@ function paintHmiScreen(viewer) {
   ctx.fillStyle = '#9fb6b0'; ctx.font = 'bold 12px monospace'; ctx.textAlign = 'left';
   ctx.fillText(rev ? `ARRÊT CONTRÔLE OPÉRATEUR | TÔLE #${digits(rev.id, 3)}` : 'CAM-01 (SCAN LINÉAIRE SIMULÉ)', 26, 18);
   ctx.textAlign = 'right'; ctx.fillStyle = '#7a9690';
-  ctx.fillText(`Réseau Conv S2 · Seuil τ95 = ${tauText}`, w - 14, 18);
+  ctx.fillText(`Réseau Conv S2 · Seuil = ${tauText}`, w - 14, 18);
   ctx.textAlign = 'left';
 
   // 3. Camera Frame ROI (X: 42, Y: 38, W: 300, H: 300)
@@ -234,7 +246,8 @@ function paintHmiScreen(viewer) {
 
   // Telemetry: Header
   ctx.fillStyle = '#6f8b85'; ctx.font = 'bold 10px monospace';
-  ctx.fillText(rev ? 'TÉLÉMÉTRIE POSTE DE CONTRÔLE' : 'CLASSIFICATION DES DÉFAUTS', tx + 12, ty + 18);
+  const opinion = rev ? clipOpinion(rev.result) : '';
+  ctx.fillText(opinion ? 'LE CNN HÉSITE' : rev ? 'TÉLÉMÉTRIE POSTE DE CONTRÔLE' : 'CLASSIFICATION DES DÉFAUTS', tx + 12, ty + 18);
 
   // Telemetry: Class & Diagnosis
   const isPass = res?.disposition === 'pass';
@@ -245,7 +258,7 @@ function paintHmiScreen(viewer) {
     ctx.fillStyle = '#7a9690';
     ctx.fillText(cap ? 'Analyse...' : 'En attente', tx + 12, ty + 42);
   } else {
-    ctx.fillStyle = isPass ? '#52e396' : '#ff6b64';
+    ctx.fillStyle = isPass ? '#52e396' : res.disposition === 'review' ? '#ffd166' : '#ff6b64';
     ctx.fillText(describe(res).toUpperCase(), tx + 12, ty + 42, tw - 24);
   }
 
@@ -284,9 +297,9 @@ function paintHmiScreen(viewer) {
 
   // Telemetry: Defect Attribution
   ctx.fillStyle = '#83a09a'; ctx.font = 'bold 10px monospace';
-  ctx.fillText('CARTE D\'ATTRIBUTION (XAI)', tx + 12, ty + 194);
+  ctx.fillText(opinion ? 'DEUXIÈME AVIS : CLIP' : 'CARTE D\'ATTRIBUTION (XAI)', tx + 12, ty + 194);
   ctx.fillStyle = '#ffd166'; ctx.font = '11px monospace';
-  ctx.fillText(res?.heatmap?.method ?? 'Aucune', tx + 12, ty + 210);
+  ctx.fillText(opinion || (res?.heatmap?.method ?? 'Aucune'), tx + 12, ty + 210, tw - 24);
 
   // Routing Annunciator Banner
   const by = ty + 224, bw = tw - 24, bh = 54;
@@ -296,7 +309,7 @@ function paintHmiScreen(viewer) {
     ctx.fillStyle = '#ffd166'; ctx.font = 'bold 12px monospace';
     ctx.fillText('■ VALIDATION OPÉRATEUR', tx + 20, by + 22);
     ctx.fillStyle = '#dfd3a6'; ctx.font = '10px monospace';
-    ctx.fillText('Action requise : [A] Valider / [R] Éjecter', tx + 20, by + 40);
+    ctx.fillText(clipDisagrees(rev.result) ? '[A] Valider / [R] CNN / [C] CLIP' : 'Action requise : [A] Valider / [R] Éjecter', tx + 20, by + 40);
   } else if (!res) {
     ctx.fillStyle = '#1a2428'; ctx.fillRect(tx + 12, by, bw, bh);
     ctx.strokeStyle = '#28383f'; ctx.strokeRect(tx + 12, by, bw, bh);
@@ -331,11 +344,13 @@ function paintMonitor(viewer) {
 export function mount() {
   const served = location.protocol.startsWith('http');
   const bridge = new ModelBridge(served ? `${location.origin}/predict` : '');
+  const listeners = new AbortController();
+  const { signal } = listeners;
   let lastDecisionKey = '', lastLogSignature = '', lastCaptureSignature = '', lastUpdate = -Infinity;
 
   function onView(name) {
-    const [title, subtitle, code] = viewCopy[name];
-    text('cellTitle', title); text('viewText', subtitle); text('stageIndex', code);
+    const [title, subtitle] = viewCopy[name];
+    text('cellTitle', title); text('viewText', subtitle);
     buttons.forEach((btn) => btn.setAttribute('aria-pressed', String(btn.dataset.view === name)));
   }
 
@@ -360,13 +375,16 @@ export function mount() {
     text('scanStatus', m.review ? 'ARRÊT CONTRÔLE' : (cap ? (cap.complete ? cap.plate.result ? 'INSPECTÉ' : 'EN COURS' : 'BALAYAGE') : m.eye ? 'DÉTECTION' : 'ARMÉ'));
     $('scanStatus').classList.toggle('scanning', Boolean(!m.review && cap && !cap.complete));
     $('scanStatus').classList.toggle('hold', Boolean(m.review));
-    text('scanFrame', activePlate ? `TÔLE #${digits(activePlate.id, 3)}${m.review ? ' [ARRÊT]' : ''}` : 'AUCUNE TÔLE');
-    text('scanProgress', m.review ? `VERROUILLAGE SÉCURITÉ · TÔLE #${digits(m.review.id, 3)}` : (cap ? `${number.format(cap.lines)} LIGNES${cap.plate.result?.heatmap ? ' / XAI' : ''}` : 'ROI 224 × 224'));
+    text('scanFrame', activePlate ? `TÔLE #${digits(activePlate.id, 3)}` : 'AUCUNE TÔLE');
+    text('scanProgress', m.review ? 'LIGNE ARRÊTÉE' : (cap ? `${number.format(cap.lines)} LIGNES${cap.plate.result?.heatmap ? ' / XAI' : ''}` : 'ROI 224 × 224'));
     $('scanProgress').title = cap?.plate.result?.heatmap?.method || `Résolution codeur ${(LINE_PITCH * 1000).toFixed(3)} mm / ligne`;
     const sig = `${viewer.machine.runId}:${m.review ? `rev-${m.review.id}` : (cap ? `${cap.id}/${viewer.raster.rows}/${cap.plate.result?.source ?? ''}` : 'none')}`;
-    if (force || sig !== lastCaptureSignature) {
+    const changed = sig !== lastCaptureSignature;
+    if (force || changed) {
       lastCaptureSignature = sig;
       paintMonitor(viewer);
+      // Only on a real change: a paused frame is always forced, so marking it dirty would redraw forever.
+      if (changed) viewer.markHmiDirty();
     }
 
     text('passCount', digits(m.output.pass.length));
@@ -376,10 +394,12 @@ export function mount() {
     text('totalCaptures', digits(m.log.length));
     const hasReview = Boolean(m.review);
     if ($('reviewActions')) $('reviewActions').hidden = !hasReview;
+    const disagreement = hasReview && clipDisagrees(m.review.result);
     if ($('routeReject')) {
       $('routeReject').hidden = !hasReview;
-      if (hasReview) $('routeReject').textContent = `Éjecter la tôle #${digits(m.review.id, 3)} (R)`;
+      if (hasReview) $('routeReject').textContent = disagreement ? 'Suivre le CNN (R)' : `Éjecter la tôle #${digits(m.review.id, 3)} (R)`;
     }
+    if ($('routeClip')) $('routeClip').hidden = !disagreement;
     if ($('routePass')) {
       $('routePass').hidden = !hasReview;
       if (hasReview) $('routePass').textContent = `Valider la tôle #${digits(m.review.id, 3)} (A)`;
@@ -392,9 +412,13 @@ export function mount() {
       text('resultId', latest ? `DÉCISION / #${digits(latest.id, 3)}` : 'DERNIÈRE DÉCISION');
       text('resultBadge', label);
       $('resultBadge').className = `result-badge ${kind}`;
-      text('resultTitle', latest ? describe(latest.result) : 'En attente du premier passage');
+      const opinion = hasReview ? clipOpinion(latest.result) : '';
+      text('resultTitle', !latest ? 'En attente du premier passage' : `${opinion ? 'Le CNN hésite : ' : ''}${describe(latest.result)}`);
+      $('clipOpinion').hidden = !opinion;
+      text('clipClass', opinion);
+      text('clipAgreement', disagreement ? 'CLIP n\'est pas d\'accord avec le CNN : à vous de choisir.' : 'CLIP est d\'accord avec le CNN.');
       text('resultSource', !latest ? 'La première tôle arrive sous la caméra.'
-        : hasReview ? `${reviewReason(latest.result)} · Appuyer sur A (valider) ou R (éjecter)` : details(latest.result, latest));
+        : hasReview ? reviewReason(latest.result) : details(latest.result, latest));
     }
 
     const logSig = m.log.slice(0, 5).map(({ item }) => `${item.id}:${item.route}`).join('|');
@@ -428,16 +452,17 @@ export function mount() {
     console.error('Initialisation du visualiseur 3D échouée', error);
     return;
   }
-  $('viewport').addEventListener('viewercontextlost', () => loadFailed('Contexte WebGL perdu. Rechargez la page pour réinitialiser la cellule.'));
+  $('viewport').addEventListener('viewercontextlost', () => loadFailed('Contexte WebGL perdu. Rechargez la page pour réinitialiser la cellule.'), { signal });
   requestAnimationFrame(() => { $('boot').classList.add('ready'); setTimeout(() => { if (!$('boot').classList.contains('error')) $('boot').hidden = true; }, 420); });
 
   const refresh = () => onFrame(viewer, true);
-  document.querySelectorAll('[data-view]').forEach((el) => el.addEventListener('click', () => viewer.changeView(el.dataset.view)));
-  $('play').addEventListener('click', () => { viewer.togglePlay(); refresh(); });
-  $('step').addEventListener('click', () => viewer.step());
-  $('reset').addEventListener('click', () => { viewer.reset(); text('stockNote', 'Échantillons réels du jeu d\'essai NEU-CLS.'); });
-  $('routeReject')?.addEventListener('click', () => { viewer.machine.routeToReject(); refresh(); });
-  $('routePass')?.addEventListener('click', () => { viewer.machine.routeToPass(); refresh(); });
+  document.querySelectorAll('[data-view]').forEach((el) => el.addEventListener('click', () => viewer.changeView(el.dataset.view), { signal }));
+  $('play').addEventListener('click', () => { viewer.togglePlay(); refresh(); }, { signal });
+  $('step').addEventListener('click', () => viewer.step(), { signal });
+  $('reset').addEventListener('click', () => { viewer.reset(); text('stockNote', 'Échantillons réels du jeu d\'essai NEU-CLS.'); }, { signal });
+  $('routeReject')?.addEventListener('click', () => { viewer.machine.routeToReject(); refresh(); }, { signal });
+  $('routeClip')?.addEventListener('click', () => { viewer.machine.followClip(); refresh(); }, { signal });
+  $('routePass')?.addEventListener('click', () => { viewer.machine.routeToPass(); refresh(); }, { signal });
   const speed = $('speed');
   function setSpeed() {
     const v = Number(speed.value);
@@ -445,7 +470,7 @@ export function mount() {
     $('speedValue').firstChild.textContent = `${v.toFixed(2)} `;
     speed.style.setProperty('--fill', `${(v - Number(speed.min)) / (Number(speed.max) - Number(speed.min)) * 100}%`);
   }
-  speed.addEventListener('input', setSpeed);
+  speed.addEventListener('input', setSpeed, { signal });
   setSpeed();
   const updateProjectionUI = () => {
     const isPersp = viewer.projection === 'perspective';
@@ -455,19 +480,19 @@ export function mount() {
       btn.title = isPersp ? 'Vue : Perspective 3D (Touche P pour vue axonométrique CAD)' : 'Vue : Axonométrique CAD (Touche P pour perspective 3D)';
     }
   };
-  $('toggleLabels').addEventListener('click', (e) => { viewer.labels = !viewer.labels; e.currentTarget.setAttribute('aria-pressed', String(viewer.labels)); viewer.invalidate(); });
+  $('toggleLabels').addEventListener('click', (e) => { viewer.labels = !viewer.labels; e.currentTarget.setAttribute('aria-pressed', String(viewer.labels)); viewer.invalidate(); }, { signal });
   $('toggleProjection')?.addEventListener('click', () => {
     viewer.toggleProjection();
     updateProjectionUI();
     refresh();
-  });
-  $('toggleRoutes').addEventListener('change', (e) => { viewer.cell.showRoutes(e.target.checked); $('routesLegend').hidden = !e.target.checked; viewer.invalidate(); });
-  $('toggleOptics').addEventListener('change', (e) => { viewer.diagrams = e.target.checked; viewer.invalidate(); });
+  }, { signal });
+  $('toggleRoutes').addEventListener('change', (e) => { viewer.cell.showRoutes(e.target.checked); $('routesLegend').hidden = !e.target.checked; viewer.invalidate(); }, { signal });
+  $('toggleOptics').addEventListener('change', (e) => { viewer.diagrams = e.target.checked; viewer.invalidate(); }, { signal });
   $('enqueue').addEventListener('click', () => {
     const code = $('sampleClass').value;
-    text('stockNote', viewer.machine.queue(code) ? `${CLASSES[code]} ajoutée sur la prochaine tôle en stock.` : 'Aucune tôle disponible. Réinitialiser le lot pour recharger le stock.');
+    text('stockNote', viewer.machine.queue(code) ? `Prochaine tôle modifiée : ${CLASSES[code]}.` : 'Aucune tôle disponible. Réinitialiser le lot pour recharger le stock.');
     viewer.invalidate();
-  });
+  }, { signal });
 
   const tabs = [$('scanTab'), $('machineTab')];
   const selectTab = (active) => tabs.forEach((tab) => {
@@ -477,12 +502,12 @@ export function mount() {
     $(tab.getAttribute('aria-controls')).hidden = !selected;
   });
   tabs.forEach((tab, i) => {
-    tab.addEventListener('click', () => selectTab(tab));
+    tab.addEventListener('click', () => selectTab(tab), { signal });
     tab.addEventListener('keydown', (e) => {
       if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
       const next = tabs[e.key === 'Home' ? 0 : e.key === 'End' ? 1 : 1 - i];
       e.preventDefault(); selectTab(next); next.focus();
-    });
+    }, { signal });
   });
 
   const stage = $('stage');
@@ -494,8 +519,8 @@ export function mount() {
       else await stage.requestFullscreen();
     } catch { stage.classList.toggle('expanded'); }
     updateFullscreen();
-  });
-  document.addEventListener('fullscreenchange', updateFullscreen);
+  }, { signal });
+  document.addEventListener('fullscreenchange', updateFullscreen, { signal });
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && stage.classList.contains('expanded')) { stage.classList.remove('expanded'); updateFullscreen(); }
     if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.target.closest?.('input,select,textarea,[contenteditable]')) return;
@@ -503,14 +528,25 @@ export function mount() {
     if (e.key === '.') viewer.step();
     if (e.key.toLowerCase() === 'p') { viewer.toggleProjection(); updateProjectionUI(); refresh(); }
     if (viewer.machine.review) {
-      if (e.key.toLowerCase() === 'r') { viewer.machine.routeToReject(); refresh(); }
-      if (e.key.toLowerCase() === 'a') { viewer.machine.routeToPass(); refresh(); }
+      const key = e.key.toLowerCase();
+      if (key === 'c' && clipDisagrees(viewer.machine.review.result)) { viewer.machine.followClip(); refresh(); }
+      else if (key === 'r') { viewer.machine.routeToReject(); refresh(); }
+      else if (key === 'a') { viewer.machine.routeToPass(); refresh(); }
     }
     if (/^[1-9]$/.test(e.key)) viewer.changeView(buttons[Number(e.key) - 1].dataset.view);
-  });
+  }, { signal });
+
+  const dispose = () => {
+    listeners.abort();
+    viewer.dispose();
+    delete window.TrustVision;
+  };
+  // A page kept in memory for the Back button must stay alive.
+  window.addEventListener('pagehide', (event) => { if (!event.persisted) dispose(); }, { signal });
 
   window.TrustVision = {
     get bridge() { return bridge; },
+    dispose,
     queueSample(code) { const queued = viewer.machine.queue(code); viewer.invalidate(); return queued; },
     routeToPass() { const ok = viewer.machine.routeToPass(); refresh(); return ok; },
     routeToReject() { const ok = viewer.machine.routeToReject(); refresh(); return ok; },
@@ -531,4 +567,5 @@ export function mount() {
         passed: m.output.pass.length, rejected: m.output.reject.length };
     },
   };
+  return dispose;
 }

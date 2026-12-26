@@ -49,14 +49,24 @@ function sampleSurface(sample) {
   map.colorSpace = T.SRGBColorSpace;
   map.anisotropy = 4;
   const signal = new Uint8Array(200 * 200);
-  const img = new Image();
-  img.onload = () => {
-    ctx.drawImage(img, 0, 0, 200, 200);
-    signal.set(readSurface(canvas));
-    map.needsUpdate = true;
-  };
-  img.src = sample.data_uri;
-  return { map, signal };
+  const entry = { map, signal, loaded: typeof Image === 'undefined', failed: false };
+  if (typeof Image !== 'undefined') {
+    const img = new Image();
+    img.onload = () => {
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, 200, 200);
+        signal.set(readSurface(canvas));
+      }
+      entry.loaded = true;
+      map.needsUpdate = true;
+    };
+    img.onerror = () => {
+      entry.failed = true;
+      entry.loaded = true;
+    };
+    img.src = sample.data_uri;
+  }
+  return entry;
 }
 
 export function surfaces() {
@@ -122,6 +132,7 @@ export class ScanRaster {
     const end = Math.min(N, Math.floor(cap.f * N));
     if (end <= this.rows || !this.ctx) return;
     const entry = this.steel(cap.plate);
+    if (!entry?.loaded) return;
     const dim = entry?.map?.image?.width || 200;
     const raw = entry?.signal;
     const d = this.img.data;

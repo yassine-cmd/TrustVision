@@ -1,18 +1,24 @@
 import { NEU } from './scene/mechanics.js';
 
 // Same value as TAU_GATE in src/factory_api.py (checked by tests/test_factory_api.py).
-export const TAU_GATE = .994;
+export const TAU_GATE = .97;
 const TIMEOUT_MS = 12000;
 
-const base = (captureId) => ({ captureId, predictedClass: null, confidence: null, isOod: false, latency: null, heatmap: null });
+const base = (captureId) => ({ captureId, predictedClass: null, confidence: null, isOod: false, latency: null, heatmap: null, secondOpinion: null });
 
 export function referenceResult(captureId) {
   return { ...base(captureId), source: 'reference', disposition: 'pass' };
 }
 
+// CLIP's answer when S2 hesitates. It advises the operator and never sorts a plate.
+function readOpinion(opinion) {
+  const { predictedClass, confidence } = opinion ?? {};
+  return NEU.includes(predictedClass) && confidence >= 0 && confidence <= 1 ? { predictedClass, confidence } : null;
+}
+
 export function storedResult(sample, captureId) {
   return { ...base(captureId), source: 'stored', predictedClass: sample.pred_code, confidence: sample.confidence,
-    disposition: sample.disposition, isOod: sample.is_ood, heatmap: sample.heatmap };
+    disposition: sample.disposition, isOod: sample.is_ood, heatmap: sample.heatmap, secondOpinion: readOpinion(sample.second_opinion) };
 }
 
 export function validateResult(data, captureId) {
@@ -29,7 +35,8 @@ export function validateResult(data, captureId) {
     heatmap = { width: h.width, height: h.height, values: h.values, method: String(h.method || 'Attribution').slice(0, 28) };
   }
   return { ...base(captureId), source: 'http', predictedClass, disposition, confidence, heatmap,
-    isOod: data.isOod === true, latency: Number.isFinite(data.latencyMs) ? data.latencyMs : null };
+    isOod: data.isOod === true, latency: Number.isFinite(data.latencyMs) ? data.latencyMs : null,
+    secondOpinion: readOpinion(data.secondOpinion) };
 }
 
 export class ModelBridge {
@@ -68,7 +75,7 @@ export class ModelBridge {
         if (ctrl.signal.aborted) throw ctrl.signal.reason;
       }
       // No server, or a server without /predict: show the stored decision and say so.
-      if (!response || response.status === 404 || response.status === 405) {
+      if (!response || [404, 405, 501].includes(response.status)) {
         this.status = 'stored';
         return storedResult(sample, captureId);
       }

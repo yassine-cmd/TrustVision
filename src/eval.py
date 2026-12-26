@@ -8,8 +8,9 @@ Shared Evaluation Contract:
 - Expected Calibration Error (ECE) and Temperature Scaling
 """
 
+import json
 from pathlib import Path
-from typing import Dict, Any, Optional, Tuple, List, Union
+from typing import Dict, Any, Optional, Tuple, Union
 import numpy as np
 import torch
 import torch.nn as nn
@@ -34,21 +35,38 @@ def compute_ece(
     Returns:
         (ece_score, bin_details_dict)
     """
-    confidences, predictions = torch.max(probs, dim=1)
-    accuracies = predictions.eq(labels)
+    if n_bins < 1:
+        raise ValueError(f"n_bins must be >= 1, got {n_bins}.")
 
-    bin_boundaries = torch.linspace(0, 1, n_bins + 1)
-    bin_lowers = bin_boundaries[:-1]
-    bin_uppers = bin_boundaries[1:]
+    probs = probs.detach().cpu()
+    labels = labels.detach().cpu()
 
-    ece = 0.0
+    if probs.ndim != 2:
+        raise ValueError(f"probs must be 2D (N, C), got shape {tuple(probs.shape)}.")
+    if labels.ndim != 1 or labels.size(0) != probs.size(0):
+        raise ValueError(
+            f"labels must be 1D of length {probs.size(0)}, got shape {tuple(labels.shape)}."
+        )
+
     bin_stats = {
         "accuracies": [],
         "confidences": [],
         "counts": [],
     }
+    if labels.numel() == 0:
+        bin_stats["accuracies"] = [0.0] * n_bins
+        bin_stats["confidences"] = [0.0] * n_bins
+        bin_stats["counts"] = [0] * n_bins
+        return 0.0, bin_stats
 
-    n_samples = float(labels.size(0))
+    confidences, predictions = torch.max(probs, dim=1)
+    accuracies = predictions.eq(labels)
+
+    bin_boundaries = torch.linspace(0, 1, n_bins + 1, device=confidences.device)
+    bin_lowers = bin_boundaries[:-1]
+    bin_uppers = bin_boundaries[1:]
+
+    ece = 0.0
 
     for idx, (bin_lower, bin_upper) in enumerate(zip(bin_lowers, bin_uppers)):
         if idx == 0:
@@ -60,7 +78,7 @@ def compute_ece(
         if prop_in_bin > 0:
             accuracy_in_bin = accuracies[in_bin].float().mean().item()
             avg_confidence_in_bin = confidences[in_bin].mean().item()
-            ece += np.abs(avg_confidence_in_bin - accuracy_in_bin) * prop_in_bin
+            ece += abs(avg_confidence_in_bin - accuracy_in_bin) * prop_in_bin
 
             bin_stats["accuracies"].append(accuracy_in_bin)
             bin_stats["confidences"].append(avg_confidence_in_bin)
@@ -73,14 +91,22 @@ def compute_ece(
     return float(ece), bin_stats
 
 
+def _maybe_round(value: float, round_digits: Optional[int]) -> float:
+    return float(value) if round_digits is None else round(float(value), round_digits)
+
+
 def compute_classification_metrics(
     probs: Union[torch.Tensor, np.ndarray],
     labels: Union[torch.Tensor, np.ndarray],
     n_bins: int = 10,
+    round_digits: Optional[int] = 4,
 ) -> Dict[str, Any]:
     """
     Computes unified classification and calibration metrics:
     Accuracy, Macro-F1, ECE, Negative Log-Likelihood (NLL), Brier score, and Confusion Matrix.
+
+    Scalar metrics are rounded to ``round_digits`` (default 4) for JSON compatibility;
+    pass ``round_digits=None`` when computing downstream differences to avoid compounding rounding.
     """
     if isinstance(probs, np.ndarray):
         probs = torch.from_numpy(probs).float()
@@ -90,7 +116,14 @@ def compute_classification_metrics(
     probs = probs.detach().cpu()
     labels = labels.detach().cpu()
 
-    confidences, preds = torch.max(probs, dim=1)
+    if probs.ndim != 2 or probs.size(0) == 0:
+        raise ValueError(f"probs must be a non-empty 2D tensor (N, C), got {tuple(probs.shape)}.")
+    if labels.ndim != 1 or labels.size(0) != probs.size(0):
+        raise ValueError(
+            f"labels must be 1D of length {probs.size(0)}, got {tuple(labels.shape)}."
+        )
+
+    _, preds = torch.max(probs, dim=1)
     acc = preds.eq(labels).float().mean().item()
 
     preds_np = preds.numpy()
@@ -109,11 +142,11 @@ def compute_classification_metrics(
     brier = torch.mean(torch.sum((probs - one_hot) ** 2, dim=1)).item()
 
     return {
-        "accuracy": round(acc, 4),
-        "macro_f1": round(macro_f1, 4),
-        "ece": round(ece, 4),
-        "nll": round(nll, 4),
-        "brier": round(brier, 4),
+        "accuracy": _maybe_round(acc, round_digits),
+        "macro_f1": _maybe_round(macro_f1, round_digits),
+        "ece": _maybe_round(ece, round_digits),
+        "nll": _maybe_round(nll, round_digits),
+        "brier": _maybe_round(brier, round_digits),
         "confusion_matrix": cm,
         "bin_stats": bin_stats,
     }
@@ -128,133 +161,136 @@ def fgsm_attack(
     """
     Generates Fast Gradient Sign Method (FGSM) adversarial examples.
     Assumes images are in [0, 1]. Result is strictly clamped to [0, 1].
+    Forces eval mode during attack generation and restores the model's prior mode.
 
     Args:
         model: Target neural network.
         images: Batch of clean images in [0, 1].
         labels: True target labels.
-        eps: Attack budget (standard contract specifies eps=0.03).
+        eps: Attack budget (must be >= 0; standard contract specifies eps=0.03).
 
     Returns:
         Adversarially perturbed images clamped to [0, 1].
     """
+    if eps < 0.0:
+        raise ValueError(f"eps must be >= 0, got {eps}.")
     if eps == 0.0:
-        return images.clone()
+        return images.clone().detach()
 
-    images_adv = images.clone().detach().requires_grad_(True)
-    outputs = model(images_adv)
-    loss = F.cross_entropy(outputs, labels)
+    was_training = model.training
+    model.eval()
+    try:
+        images_adv = images.clone().detach().requires_grad_(True)
+        outputs = model(images_adv)
+        loss = F.cross_entropy(outputs, labels)
 
-    model.zero_grad()
-    loss.backward()
+        model.zero_grad()
+        loss.backward()
 
-    # Sign of gradient
-    data_grad = images_adv.grad.data
-    perturbed_images = images_adv + eps * data_grad.sign()
+        if images_adv.grad is None:
+            raise RuntimeError(
+                "FGSM attack failed: gradient w.r.t. input images is None. "
+                "Ensure the model forward pass keeps input gradients connected."
+            )
 
-    # Keep valid pixel range [0, 1]
-    perturbed_images = torch.clamp(perturbed_images, 0.0, 1.0)
-    model.zero_grad()
-    return perturbed_images.detach()
+        data_grad = images_adv.grad.detach()
+        perturbed_images = images_adv.detach() + eps * data_grad.sign()
+
+        # Keep valid pixel range [0, 1]
+        perturbed_images = torch.clamp(perturbed_images, 0.0, 1.0)
+        model.zero_grad()
+        return perturbed_images.detach()
+    finally:
+        model.train(was_training)
 
 
-class ModelWithTemperature(nn.Module):
+TEMPERATURE_MIN = 0.1
+TEMPERATURE_MAX = 10.0
+
+
+def fit_temperature(logits: torch.Tensor, labels: torch.Tensor) -> Tuple[float, Dict[str, Any]]:
     """
-    Wraps a model to calibrate its output logits via Temperature Scaling:
-    softmax(logits / T). Parameter T is optimized on a calibration set.
+    Finds the temperature T in [0.1, 10] that minimises the NLL of softmax(logits / T).
+
+    T is the image of a free variable through a sigmoid, so the optimizer cannot leave the
+    bounds. If T does not improve the NLL of the calibration split, T = 1 is returned instead.
     """
+    logits = logits.detach()
+    labels = labels.to(logits.device)
 
-    def __init__(self, model: nn.Module):
-        super().__init__()
-        self.model = model
-        self.temperature = nn.Parameter(torch.ones(1) * 1.5)
+    def temperature(x: torch.Tensor) -> torch.Tensor:
+        return TEMPERATURE_MIN + (TEMPERATURE_MAX - TEMPERATURE_MIN) * torch.sigmoid(x)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        logits = self.model(x)
-        temp = torch.clamp(self.temperature, min=1e-3)
-        return logits / temp
+    start = (1.0 - TEMPERATURE_MIN) / (TEMPERATURE_MAX - TEMPERATURE_MIN)  # corresponds to T = 1
+    x = torch.logit(logits.new_tensor([start])).requires_grad_()
+    optimizer = torch.optim.LBFGS([x], lr=0.1, max_iter=200, line_search_fn="strong_wolfe")
 
-    def set_temperature(
-        self,
-        cal_loader: DataLoader,
-        device: torch.device,
-        max_iter: int = 200,
-        lr: float = 0.1,
-    ) -> float:
-        """Optimizes temperature parameter T via LBFGS on calibration set."""
-        self.eval()
-        self.to(device)
-        nll_criterion = nn.CrossEntropyLoss()
+    def closure():
+        optimizer.zero_grad()
+        loss = F.cross_entropy(logits / temperature(x), labels)
+        loss.backward()
+        return loss
 
-        logits_list = []
-        labels_list = []
+    optimizer.step(closure)
+    fitted = float(temperature(x).item())
+    nll = float(F.cross_entropy(logits, labels).item())
+    nll_fitted = float(F.cross_entropy(logits / fitted, labels).item())
+    accepted = nll_fitted < nll * (1 - 1e-4)
+    info = {
+        "temperature_fitted": fitted,
+        "calibration_accepted": accepted,
+        "calibration_nll": nll,
+        "calibration_nll_fitted": nll_fitted,
+    }
+    return (fitted if accepted else 1.0), info
 
-        with torch.no_grad():
-            for images, targets in cal_loader:
-                images = images.to(device)
-                logits = self.model(images)
-                logits_list.append(logits.cpu())
-                labels_list.append(targets)
 
-        logits_all = torch.cat(logits_list).to(device)
-        labels_all = torch.cat(labels_list).to(device)
-
-        # LBFGS optimizer for temperature parameter
-        optimizer = torch.optim.LBFGS([self.temperature], lr=lr, max_iter=max_iter)
-
-        def eval_step():
-            optimizer.zero_grad()
-            temp = torch.clamp(self.temperature, min=1e-3)
-            loss = nll_criterion(logits_all / temp, labels_all)
-            loss.backward()
-            return loss
-
-        optimizer.step(eval_step)
-        with torch.no_grad():
-            self.temperature.clamp_(min=1e-3)
-        return float(self.temperature.item())
+def load_s2_temperature(root: Union[str, Path]) -> float:
+    """Temperature of the S2 model, measured by src/run_experiments.py."""
+    with open(Path(root) / "results" / "s2_calibration.json", "r", encoding="utf-8") as f:
+        return float(json.load(f)["temperature_scaling"]["optimal_temperature_T"])
 
 
 class TemperatureScaler(nn.Module):
-    """
-    Stand-alone temperature scaling calibrator operating directly on logits.
-    softmax(logits / T).
-    """
+    """Divides logits by a temperature fitted on the calibration split."""
 
     def __init__(self, initial_temp: float = 1.0):
         super().__init__()
         self.temperature = nn.Parameter(torch.ones(1) * initial_temp)
 
     def forward(self, logits: torch.Tensor) -> torch.Tensor:
-        temp = torch.clamp(self.temperature, min=1e-3)
-        return logits / temp
+        return logits / self.temperature
 
-    def fit(
-        self,
-        logits: torch.Tensor,
-        labels: torch.Tensor,
-        lr: float = 0.1,
-        max_iter: int = 200,
-    ) -> float:
-        """Optimizes temperature parameter T via LBFGS on calibration logits."""
-        self.eval()
-        device = logits.device
-        self.to(device)
-        nll_criterion = nn.CrossEntropyLoss()
-
-        optimizer = torch.optim.LBFGS([self.temperature], lr=lr, max_iter=max_iter)
-
-        def eval_step():
-            optimizer.zero_grad()
-            temp = torch.clamp(self.temperature, min=1e-3)
-            loss = nll_criterion(logits / temp, labels)
-            loss.backward()
-            return loss
-
-        optimizer.step(eval_step)
+    def fit(self, logits: torch.Tensor, labels: torch.Tensor) -> float:
+        value, _ = fit_temperature(logits, labels)
         with torch.no_grad():
-            self.temperature.clamp_(min=1e-3)
-        return float(self.temperature.item())
+            self.temperature.fill_(value)
+        return value
+
+
+class ModelWithTemperature(nn.Module):
+    """Wraps a model so that it returns temperature-scaled logits."""
+
+    def __init__(self, model: nn.Module):
+        super().__init__()
+        self.model = model
+        self.temperature = nn.Parameter(torch.ones(1))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return self.model(x) / self.temperature
+
+    def set_temperature(self, cal_loader: DataLoader, device: torch.device) -> float:
+        """Fits the temperature on the calibration images."""
+        self.eval()
+        self.to(device)
+        with torch.no_grad():
+            batches = [(self.model(images.to(device)), labels) for images, labels in cal_loader]
+        value, _ = fit_temperature(
+            torch.cat([logits for logits, _ in batches]), torch.cat([labels for _, labels in batches])
+        )
+        with torch.no_grad():
+            self.temperature.fill_(value)
+        return value
 
 
 def _extract_map_batch(
@@ -275,15 +311,41 @@ def _extract_map_batch(
     return arr
 
 
+def _build_cnn(state_dict: Dict[str, Any], ckpt_path: Path, num_classes: int) -> nn.Module:
+    """Rebuilds the TrustVisionCNN stored in a state_dict (a backbone alone, without fc, is accepted)."""
+    from src.model import TrustVisionCNN
+
+    has_head = "fc.weight" in state_dict
+    if has_head:
+        num_classes = state_dict["fc.weight"].shape[0]
+    model = TrustVisionCNN(num_classes=num_classes, normalize_input="norm.mean" in state_dict)
+    missing, unexpected = model.load_state_dict(state_dict, strict=False)
+    missing = [key for key in missing if has_head or not key.startswith("fc.")]
+    if missing or unexpected:
+        raise ValueError(
+            f"{ckpt_path} is not a TrustVisionCNN checkpoint: missing={missing}, unexpected={unexpected}."
+        )
+    return model
+
+
+def load_backbone(model: nn.Module, checkpoint: Union[str, Path], device: torch.device) -> None:
+    """Copies the convolutional layers of a checkpoint into the model; its classifier (fc) is untouched."""
+    state = torch.load(checkpoint, map_location=device, weights_only=True)
+    layers = {key: value for key, value in state.items() if not key.startswith("fc.")}
+    missing, unexpected = model.load_state_dict(layers, strict=False)
+    missing = [key for key in missing if not key.startswith("fc.")]
+    if missing or unexpected:
+        raise ValueError(f"{checkpoint} is not a backbone checkpoint: missing={missing}, unexpected={unexpected}.")
+
+
 def load_model_checkpoint(
     checkpoint_or_model: Union[str, Path, nn.Module],
     device: Optional[torch.device] = None,
     num_classes: int = 6,
 ) -> nn.Module:
     """
-    Checkpoint-agnostic loader.
-    Accepts either an already instantiated nn.Module, a path to a .pt file
-    (state_dict or full serialized object), and maps it safely to target device.
+    Returns a ready-to-use model from an ``nn.Module`` or from the path of a ``.pt`` file
+    that contains a TrustVisionCNN ``state_dict`` (or ``{"state_dict": ...}``).
     """
     if device is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -294,24 +356,9 @@ def load_model_checkpoint(
         ckpt_path = Path(checkpoint_or_model)
         if not ckpt_path.exists():
             raise FileNotFoundError(f"Checkpoint file not found: {ckpt_path}")
-        
-        # Local import to prevent circular dependency
-        from src.model import TrustVisionCNN
-        loaded = torch.load(ckpt_path, map_location=device, weights_only=False)
-        if isinstance(loaded, dict):
-            state_dict = loaded.get("state_dict", loaded)
-            if "fc.weight" in state_dict:
-                num_classes = state_dict["fc.weight"].shape[0]
-            elif "fc.bias" in state_dict:
-                num_classes = state_dict["fc.bias"].shape[0]
 
-            model = TrustVisionCNN(num_classes=num_classes)
-            has_fc = "fc.weight" in state_dict or "fc.bias" in state_dict
-            model.load_state_dict(state_dict, strict=has_fc)
-        elif isinstance(loaded, nn.Module):
-            model = loaded
-        else:
-            raise ValueError(f"Unrecognized checkpoint format at {ckpt_path}")
+        loaded = torch.load(ckpt_path, map_location=device, weights_only=True)
+        model = _build_cnn(loaded.get("state_dict", loaded), ckpt_path, num_classes)
     else:
         raise TypeError(f"Expected nn.Module or path, got {type(checkpoint_or_model)}")
 
@@ -353,22 +400,47 @@ def compute_intra_pipeline_stability(
     return float(np.mean(sims))
 
 
-def format_stage_row(stage_name: str, metrics: Dict[str, Any]) -> Dict[str, Any]:
+def cross_effects_row(stage: str, raw: Dict[str, Any], calibrated: Dict[str, Any], **extra) -> Dict[str, Any]:
     """
-    Formats a unified dictionary row for the cross-effects comparative table (S0 to S4).
+    One row of the cross-effects table.
+
+    ECE, NLL and Brier are the calibrated values if temperature scaling improved the
+    calibration split, and the raw values otherwise. FGSM accuracy is that of the raw model.
     """
-    return {
-        "stage": stage_name,
-        "acc": metrics.get("acc", metrics.get("accuracy")),
-        "macro_f1": metrics.get("macro_f1"),
-        "ece": metrics.get("ece"),
-        "nll": metrics.get("nll"),
-        "brier": metrics.get("brier"),
-        "rob_acc_003": metrics.get("rob_acc_003"),
-        "xai_sim": metrics.get("xai_sim"),
-        "intra_xai_stab": metrics.get("intra_xai_stab"),
-        "forgetting": metrics.get("forgetting"),
+    accepted = calibrated.get("calibration_accepted", True)
+    cal = calibrated if accepted else {}
+    best = calibrated if accepted else raw
+    row = {
+        "stage": stage,
+        "acc": raw["acc"],
+        "macro_f1": raw["macro_f1"],
+        "ece": best["ece"],
+        "nll": best["nll"],
+        "brier": best["brier"],
+        "ece_raw": raw["ece"],
+        "ece_cal": cal.get("ece"),
+        "nll_raw": raw["nll"],
+        "nll_cal": cal.get("nll"),
+        "brier_raw": raw["brier"],
+        "brier_cal": cal.get("brier"),
+        "rob_acc_003": raw["rob_acc_003"],
+        "rob_acc_003_raw": raw["rob_acc_003"],
+        "rob_acc_003_cal": None,
+        "temperature": cal.get("temperature", 1.0),
+        "calibration_accepted": accepted,
+        "xai_sim": raw.get("xai_sim"),
+        "intra_xai_stab": raw.get("intra_xai_stab"),
+        "forgetting": raw.get("forgetting"),
+        "status": "COMPLETED",
     }
+    if not accepted:
+        row["calibration_note"] = (
+            f"Fitted T={calibrated.get('temperature_fitted')} rejected: calibration NLL "
+            f"{calibrated.get('calibration_nll_fitted')} vs {calibrated.get('calibration_nll')} at T=1; "
+            "raw probabilities reported."
+        )
+    row.update(extra)
+    return row
 
 
 def evaluate_all(
@@ -378,35 +450,21 @@ def evaluate_all(
     fgsm_eps: float = 0.03,
     xai_reference_maps: Optional[np.ndarray] = None,
     xai_saliency_maps: Optional[np.ndarray] = None,
-    previous_task_acc: Optional[float] = None,
-    intra_stability_reference_maps: Optional[np.ndarray] = None,
 ) -> Dict[str, Any]:
     """
     Unified evaluation function required by the TrustVision repo contract.
     Computes the full classification/calibration suite, robust accuracy at eps=0.03,
-    XAI agreement, and forgetting. Agnostic to checkpoint (.pt path or nn.Module).
+    and XAI agreement when both sets of maps are given. Accepts a .pt path or an nn.Module.
     """
     if device is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     model = load_model_checkpoint(model, device=device)
     model.eval()
-
-    # If saliency maps provided without reference, try loading clip_attn_test.npy
-    if xai_saliency_maps is not None and xai_reference_maps is None:
-        ref_path = Path("results/clip_attn_test.npy")
-        if ref_path.exists():
-            try:
-                xai_reference_maps = np.load(str(ref_path))
-            except Exception:
-                xai_reference_maps = None
-
-    if (xai_saliency_maps is None) != (xai_reference_maps is None) and xai_reference_maps is not None:
-        # If user explicitly passed only one and couldn't auto-resolve, require both
-        raise ValueError("Provide both xai_saliency_maps and xai_reference_maps, or neither.")
-
-    model.eval()
     model.to(device)
+
+    if (xai_saliency_maps is None) != (xai_reference_maps is None):
+        raise ValueError("Provide both xai_saliency_maps and xai_reference_maps, or neither.")
 
     total_samples = 0
     correct_clean = 0
@@ -438,18 +496,21 @@ def evaluate_all(
             adv_preds = adv_outputs.argmax(dim=1)
             correct_rob += (adv_preds == targets).sum().item()
 
+    if total_samples == 0:
+        raise ValueError("Cannot evaluate on an empty dataloader.")
+
     # Aggregate probabilities & labels
     all_probs_cat = torch.cat(all_probs, dim=0)
     all_targets_cat = torch.cat(all_targets, dim=0)
 
-    clean_acc = correct_clean / total_samples if total_samples > 0 else 0.0
-    rob_acc = correct_rob / total_samples if total_samples > 0 else 0.0
+    clean_acc = correct_clean / total_samples
+    rob_acc = correct_rob / total_samples
 
     metrics = compute_classification_metrics(all_probs_cat, all_targets_cat, n_bins=10)
 
     # XAI agreement (computed only when both map batches are supplied)
     xai_similarity = None
-    if xai_saliency_maps is not None and xai_reference_maps is not None:
+    if xai_saliency_maps is not None:
         saliency = _extract_map_batch(xai_saliency_maps, total_samples)
         reference = _extract_map_batch(xai_reference_maps, total_samples)
         xai_similarity = float(np.mean([
@@ -457,33 +518,30 @@ def evaluate_all(
             for i in range(total_samples)
         ]))
 
-    # Intra-pipeline XAI stability (e.g. baseline vs adversarial or EWC)
-    intra_stab = None
-    if xai_saliency_maps is not None and intra_stability_reference_maps is not None:
-        intra_stab = compute_intra_pipeline_stability(
-            intra_stability_reference_maps, xai_saliency_maps, method="cosine"
-        )
-
     metrics.update({
         "acc": round(clean_acc, 4),
         "rob_acc_003": round(rob_acc, 4),
         "xai_sim": xai_similarity,
-        "intra_xai_stab": intra_stab,
+        "intra_xai_stab": None,  # filled by the stages that compare two models
         "num_samples": total_samples,
-        "forgetting": (
-            None if previous_task_acc is None
-            else round(float(previous_task_acc) - clean_acc, 4)
-        ),
+        "forgetting": None,  # filled by S4
     })
     return metrics
 
 
 def _resize_explanation_map(map_2d: np.ndarray, target_shape: Tuple[int, int]) -> np.ndarray:
-    """Bilinearly resizes a 2D explanation map to the target spatial grid."""
+    """Bilinearly resizes a 2D explanation map to the target spatial grid with antialiasing."""
     if map_2d.shape == target_shape:
         return map_2d
     tensor = torch.from_numpy(map_2d).float().view(1, 1, *map_2d.shape)
-    resized = F.interpolate(tensor, size=target_shape, mode="bilinear", align_corners=False)
+    is_downsampling = target_shape[0] < map_2d.shape[0] or target_shape[1] < map_2d.shape[1]
+    resized = F.interpolate(
+        tensor,
+        size=target_shape,
+        mode="bilinear",
+        align_corners=False,
+        antialias=is_downsampling,
+    )
     return resized.view(*target_shape).numpy().astype(np.float64)
 
 

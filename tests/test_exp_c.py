@@ -18,7 +18,6 @@ dataset:
 12. Cross-effects table fallback when calibration is rejected.
 """
 
-import json
 from collections import Counter
 from pathlib import Path
 
@@ -28,7 +27,8 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader, TensorDataset
 
-from src.data import load_splits_config
+from src.data import get_dataloaders, load_splits_config
+from src.eval import fit_temperature, load_model_checkpoint
 from src.ewc import (
     collect_gradcam_maps,
     compute_fisher_diagonal,
@@ -41,8 +41,8 @@ from src.ewc import (
     stratified_replay_indices,
 )
 from src.member_c_utils import (
+    collect_logits,
     fit_temperature_and_evaluate,
-    select_calibration_temperature,
 )
 from src.model import TrustVisionCNN
 from src.run_member_c import update_cross_effects_table
@@ -297,7 +297,7 @@ def test_temperature_scaling_helper_returns_calibrated_metrics():
     loader = DataLoader(TensorDataset(images, labels), batch_size=2)
 
     metrics = fit_temperature_and_evaluate(
-        model, loader, loader, device=CPU, max_iter=5
+        model, loader, loader, device=CPU
     )
 
     assert 0.0 <= metrics["accuracy"] <= 1.0
@@ -311,45 +311,34 @@ def test_temperature_scaling_helper_returns_calibrated_metrics():
     assert np.isfinite(metrics["brier"])
 
 
-def test_select_calibration_temperature_rejects_degenerate_floor():
-    """Regression test for S4 EWC+replay: LBFGS returned T=0.001 and NLL exploded."""
+def test_fit_temperature_stays_in_bounds_and_never_hurts():
+    """The former optimizer fell to T=0.001 on the S4 EWC+replay model."""
     logits = torch.tensor([[6.0, 0.0], [6.0, 0.0]])
-    labels = torch.tensor([0, 1])
 
-    temperature, accepted, nll_t1, nll_fitted = select_calibration_temperature(
-        logits, labels, fitted_temperature=0.001
-    )
+    temperature, info = fit_temperature(logits, torch.tensor([0, 1]))  # overconfident: T must rise
+    assert 1.0 < temperature <= 10.0
+    assert info["calibration_accepted"] is True
+    assert info["calibration_nll_fitted"] < info["calibration_nll"]
 
-    assert temperature == 1.0
-    assert accepted is False
-    assert nll_fitted > nll_t1
-
-
-def test_select_calibration_temperature_rejects_out_of_range_even_if_nll_improves():
-    """A perfect calibration split would otherwise push T to the LBFGS floor."""
-    logits = torch.tensor([[6.0, 0.0], [6.0, 0.0]])
-    labels = torch.tensor([0, 0])
-
-    temperature, accepted, nll_t1, nll_fitted = select_calibration_temperature(
-        logits, labels, fitted_temperature=0.001
-    )
-
-    assert temperature == 1.0
-    assert accepted is False
-    assert nll_fitted < nll_t1
+    temperature, _ = fit_temperature(logits, torch.tensor([0, 0]))  # perfect split: T stops at the bound
+    assert 0.1 <= temperature <= 1.0
 
 
-def test_select_calibration_temperature_accepts_helpful_scaling():
-    logits = torch.tensor([[3.0, 0.0], [3.0, 0.0]])
-    labels = torch.tensor([0, 1])
+def test_fit_temperature_keeps_one_when_nothing_improves():
+    logits = torch.zeros(4, 3)  # the NLL does not depend on T
+    assert fit_temperature(logits, torch.tensor([0, 1, 2, 0]))[0] == 1.0
 
-    temperature, accepted, nll_t1, nll_fitted = select_calibration_temperature(
-        logits, labels, fitted_temperature=2.0
-    )
 
-    assert temperature == 2.0
-    assert accepted is True
-    assert nll_fitted < nll_t1
+@pytest.mark.parametrize("name", ["cnn_base_seed42.pt", "ewc_plus_replay_seed42.pt", "s1_simclr_probe_100pct.pt"])
+def test_fit_temperature_finds_the_minimum(name):
+    """Compares the fit with a plain grid search on the real calibration split."""
+    root = Path(__file__).resolve().parents[1]
+    if not (root / "data/NEU-CLS").exists():
+        pytest.skip("NEU-CLS dataset not present")
+    _, cal_loader, _, _ = get_dataloaders(root_dir=str(root / "data/NEU-CLS"), batch_size=64, seed=42, img_size=96)
+    logits, labels = collect_logits(load_model_checkpoint(root / "checkpoints" / name, device=CPU), cal_loader, CPU)
+    best = min(torch.nn.functional.cross_entropy(logits / t, labels).item() for t in np.linspace(0.1, 10, 1000))
+    assert fit_temperature(logits, labels)[1]["calibration_nll_fitted"] <= best + 1e-4
 
 
 def test_collect_gradcam_maps_shape_and_range():

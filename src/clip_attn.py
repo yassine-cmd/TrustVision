@@ -20,7 +20,17 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader
 from transformers import CLIPModel, CLIPProcessor
 
-from src.eval import compute_ece, compute_classification_metrics, TemperatureScaler
+from src.eval import compute_classification_metrics, TemperatureScaler
+
+CLIP_MEAN = (0.48145466, 0.4578275, 0.40821073)
+CLIP_STD = (0.26862954, 0.26130258, 0.27577711)
+
+
+def _normalize_clip_images(images: torch.Tensor) -> torch.Tensor:
+    """Applies CLIP RGB channel normalization to [0, 1] image tensors."""
+    mean = torch.tensor(CLIP_MEAN, device=images.device, dtype=images.dtype).view(1, 3, 1, 1)
+    std = torch.tensor(CLIP_STD, device=images.device, dtype=images.dtype).view(1, 3, 1, 1)
+    return (images - mean) / std
 
 
 # Standard defect class names and readable variants
@@ -72,6 +82,8 @@ def extract_tensor_features(feat_output: Any) -> torch.Tensor:
     Bulletproof extraction of raw FloatTensor from Hugging Face model output objects.
     Protects against AttributeError: 'BaseModelOutputWithPooling' object has no attribute 'norm'
     when transformers version or return_dict returns an object instead of a bare tensor.
+    Never falls back to ``last_hidden_state[:, 0, :]`` because that is unprojected
+    and selects the wrong token for CLIP text EOS representations.
     """
     if isinstance(feat_output, torch.Tensor):
         return feat_output
@@ -81,9 +93,12 @@ def extract_tensor_features(feat_output: Any) -> torch.Tensor:
         return feat_output.image_embeds
     if hasattr(feat_output, "pooler_output") and feat_output.pooler_output is not None:
         return feat_output.pooler_output
-    if hasattr(feat_output, "last_hidden_state") and feat_output.last_hidden_state is not None:
-        return feat_output.last_hidden_state[:, 0, :]
-    return feat_output[0]
+    if isinstance(feat_output, (tuple, list)) and len(feat_output) > 0 and isinstance(feat_output[0], torch.Tensor):
+        return feat_output[0]
+    raise TypeError(
+        f"Unsupported CLIP feature output of type {type(feat_output).__name__}; "
+        "expected Tensor, text_embeds, image_embeds, or pooler_output."
+    )
 
 
 # ==============================================================================
@@ -153,38 +168,51 @@ def verify_attention_against_clip(
     num_heads = clip_layer.num_heads
     head_dim = clip_layer.head_dim  # d_k = embed_dim // num_heads
 
-    manual_attn = ManualScaledDotProductAttention(embed_dim=embed_dim, d_k=head_dim).to(device)
+    def _copy_head(h_idx: int) -> ManualScaledDotProductAttention:
+        attn = ManualScaledDotProductAttention(embed_dim=embed_dim, d_k=head_dim).to(device)
+        start = h_idx * head_dim
+        end = start + head_dim
+        with torch.no_grad():
+            attn.q_proj.weight.copy_(clip_layer.q_proj.weight[start:end, :])
+            attn.q_proj.bias.copy_(clip_layer.q_proj.bias[start:end])
+            attn.k_proj.weight.copy_(clip_layer.k_proj.weight[start:end, :])
+            attn.k_proj.bias.copy_(clip_layer.k_proj.bias[start:end])
+            attn.v_proj.weight.copy_(clip_layer.v_proj.weight[start:end, :])
+            attn.v_proj.bias.copy_(clip_layer.v_proj.bias[start:end])
+        attn.eval()
+        return attn
+
+    manual_attn = _copy_head(head_idx)
+
+    # Local RNG generator so verification does not mutate global torch RNG state.
+    gen = torch.Generator(device="cpu").manual_seed(seed)
+    x = torch.randn(2, seq_len, embed_dim, generator=gen).to(device)
 
     with torch.no_grad():
-        start_idx = head_idx * head_dim
-        end_idx = start_idx + head_dim
-
-        manual_attn.q_proj.weight.copy_(clip_layer.q_proj.weight[start_idx:end_idx, :])
-        manual_attn.q_proj.bias.copy_(clip_layer.q_proj.bias[start_idx:end_idx])
-
-        manual_attn.k_proj.weight.copy_(clip_layer.k_proj.weight[start_idx:end_idx, :])
-        manual_attn.k_proj.bias.copy_(clip_layer.k_proj.bias[start_idx:end_idx])
-
-        manual_attn.v_proj.weight.copy_(clip_layer.v_proj.weight[start_idx:end_idx, :])
-        manual_attn.v_proj.bias.copy_(clip_layer.v_proj.bias[start_idx:end_idx])
-
-    torch.manual_seed(seed)
-    x = torch.randn(2, seq_len, embed_dim, device=device)
-
-    manual_attn.eval()
-    with torch.no_grad():
-        out_manual, weights_manual = manual_attn(x)
+        _, weights_manual = manual_attn(x)
 
         # Black-box verification against Hugging Face CLIPAttention's real forward pass
         hf_outputs = clip_layer(x, output_attentions=True)
         hf_weights_head = hf_outputs[1][:, head_idx, :, :]
 
+        # Also verify full multi-head projected context output matches HF output.
+        head_contexts = []
+        for h_idx in range(num_heads):
+            attn_h = manual_attn if h_idx == head_idx else _copy_head(h_idx)
+            ctx_h, _ = attn_h(x)
+            head_contexts.append(ctx_h)
+        concat_ctx = torch.cat(head_contexts, dim=-1)
+        out_manual_full = clip_layer.out_proj(concat_ctx)
+
     diff_weights = (weights_manual - hf_weights_head).abs().max().item()
-    is_verified = diff_weights < 1e-4
+    diff_context = (out_manual_full - hf_outputs[0]).abs().max().item()
+    is_verified = diff_weights < 1e-4 and diff_context < 1e-4
 
     return {
         "verified": is_verified,
         "max_numerical_discrepancy": float(diff_weights),
+        "context_max_discrepancy": float(diff_context),
+        "context_verified": diff_context < 1e-4,
         "comparison_target": "Hugging Face CLIPAttention real forward pass (output_attentions=True)",
         "layer_idx": layer_idx,
         "head_idx": head_idx,
@@ -211,9 +239,7 @@ def extract_cls_patch_attention(
 
     clip_model.eval()
     with torch.no_grad():
-        mean = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=device).view(1, 3, 1, 1)
-        std = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=device).view(1, 3, 1, 1)
-        norm_images = (images - mean) / std
+        norm_images = _normalize_clip_images(images)
 
         vision_outputs = clip_model.vision_model(
             norm_images,
@@ -225,27 +251,14 @@ def extract_cls_patch_attention(
                 "Ensure the model was loaded with attn_implementation='eager'."
             )
 
-        if layer_idx is None:
-            # Extract across all transformer layers -> shape (B, num_layers, H_p, W_p)
-            layer_maps = []
-            for l_attn in vision_outputs.attentions:
-                if head_idx is None:
-                    cls_patches = l_attn[:, :, 0, 1:].mean(dim=1)
-                else:
-                    cls_patches = l_attn[:, head_idx, 0, 1:]
-                num_patches = cls_patches.shape[-1]
-                grid = _patch_grid(num_patches)
-                layer_maps.append(cls_patches.view(-1, grid, grid))
-            maps = torch.stack(layer_maps, dim=1)  # (B, 12, H_p, W_p)
-        else:
-            layer_attn = vision_outputs.attentions[layer_idx]  # (B, 12_heads, 50_tokens, 50_tokens)
-            if head_idx is None:
-                cls_to_patches = layer_attn[:, :, 0, 1:].mean(dim=1)  # (B, 49)
-            else:
-                cls_to_patches = layer_attn[:, head_idx, 0, 1:]  # (B, 49)
-            num_patches = cls_to_patches.shape[-1]
-            grid = _patch_grid(num_patches)
-            maps = cls_to_patches.view(-1, grid, grid)  # (B, H_p, W_p)
+        attentions = vision_outputs.attentions if layer_idx is None else [vision_outputs.attentions[layer_idx]]
+        maps = []
+        for attention in attentions:  # (B, heads, tokens, tokens), token 0 is [CLS]
+            cls_row = attention[:, :, 0, 1:]
+            cls_row = cls_row.mean(dim=1) if head_idx is None else cls_row[:, head_idx]
+            grid = _patch_grid(cls_row.shape[-1])
+            maps.append(cls_row.reshape(-1, grid, grid))
+        maps = maps[0] if layer_idx is not None else torch.stack(maps, dim=1)
 
     return maps.cpu().numpy()
 
@@ -310,53 +323,6 @@ def build_text_embeddings_for_prompts(
     return text_features
 
 
-def evaluate_clip_zero_shot(
-    clip_model: CLIPModel,
-    dataloader: DataLoader,
-    text_features: torch.Tensor,
-    device: Optional[torch.device] = None,
-) -> Dict[str, Any]:
-    """Evaluates zero-shot accuracy and ECE on dataloader."""
-    if device is None:
-        device = next(clip_model.parameters()).device
-
-    clip_model.eval()
-    total_samples = 0
-    correct = 0
-    all_probs = []
-    all_targets = []
-
-    logit_scale = clip_model.logit_scale.exp().item()
-    mean = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=device).view(1, 3, 1, 1)
-    std = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=device).view(1, 3, 1, 1)
-
-    with torch.no_grad():
-        for images, targets in dataloader:
-            images = images.to(device)
-            targets = targets.to(device)
-            total_samples += images.size(0)
-
-            norm_images = (images - mean) / std
-            raw_img_output = clip_model.get_image_features(norm_images)
-            image_features = extract_tensor_features(raw_img_output)
-            image_features = image_features / image_features.norm(dim=-1, keepdim=True)
-
-            logits = logit_scale * torch.matmul(image_features, text_features.t())
-            probs = F.softmax(logits, dim=-1)
-            preds = logits.argmax(dim=-1)
-
-            correct += (preds == targets).sum().item()
-            all_probs.append(probs.cpu())
-            all_targets.append(targets.cpu())
-
-    all_probs_cat = torch.cat(all_probs, dim=0)
-    all_targets_cat = torch.cat(all_targets, dim=0)
-
-    metrics = compute_classification_metrics(all_probs_cat, all_targets_cat, n_bins=10)
-
-    return metrics
-
-
 def evaluate_clip_zero_shot_from_embeddings(
     image_features: Union[torch.Tensor, np.ndarray],
     labels: Union[torch.Tensor, np.ndarray],
@@ -392,13 +358,10 @@ def extract_all_clip_embeddings(
     features_list = []
     labels_list = []
 
-    mean = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=device).view(1, 3, 1, 1)
-    std = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=device).view(1, 3, 1, 1)
-
     with torch.no_grad():
         for images, targets in dataloader:
             images = images.to(device)
-            norm_images = (images - mean) / std
+            norm_images = _normalize_clip_images(images)
 
             raw_feats = clip_model.get_image_features(norm_images)
             feats = extract_tensor_features(raw_feats)
@@ -481,7 +444,7 @@ def train_linear_probe(
 
     # 2. Temperature scaling calibration on CAL split (180 samples)
     scaler = TemperatureScaler(initial_temp=1.0).to(device)
-    T_opt = scaler.fit(cal_logits, y_cal, lr=0.1, max_iter=200)
+    T_opt = scaler.fit(cal_logits, y_cal)
 
     # Sanity check: calibration on CAL split must decrease or maintain NLL
     uncal_cal_nll = criterion(cal_logits, y_cal).item()
@@ -546,8 +509,6 @@ def evaluate_probe_robustness(
     probe.eval()
     probe.to(device)
 
-    mean = torch.tensor([0.48145466, 0.4578275, 0.40821073], device=device).view(1, 3, 1, 1)
-    std = torch.tensor([0.26862954, 0.26130258, 0.27577711], device=device).view(1, 3, 1, 1)
     temp = max(float(temperature), 1e-3)
 
     # Freeze parameters so backward only retains gradients w.r.t. the input pixels.
@@ -566,16 +527,19 @@ def evaluate_probe_robustness(
             targets = targets.to(device)
 
             adv_images = images.clone().detach().requires_grad_(True)
-            norm_images = (adv_images - mean) / std
+            norm_images = _normalize_clip_images(adv_images)
             features = extract_tensor_features(clip_model.get_image_features(norm_images))
             features = features / features.norm(dim=-1, keepdim=True)
             loss = F.cross_entropy(probe(features) / temp, targets)
             loss.backward()
 
+            if adv_images.grad is None:
+                raise RuntimeError("FGSM gradient w.r.t. input pixels is None.")
+
             with torch.no_grad():
                 adv_images = torch.clamp(adv_images + eps * adv_images.grad.sign(), 0.0, 1.0)
                 adv_features = extract_tensor_features(
-                    clip_model.get_image_features((adv_images - mean) / std)
+                    clip_model.get_image_features(_normalize_clip_images(adv_images))
                 )
                 adv_features = adv_features / adv_features.norm(dim=-1, keepdim=True)
                 preds = (probe(adv_features) / temp).argmax(dim=-1)
@@ -697,7 +661,7 @@ def run_s0_pipeline(
     np.save(output_attn_npy, test_attention_maps)
     print(f"[Deliverable] Saved reference attention maps to {output_attn_npy}")
 
-    splits_path = Path("configs/splits.json")
+    splits_path = Path(__file__).resolve().parent.parent / "configs" / "splits.json"
     splits_sha256 = None
     if splits_path.exists():
         with open(splits_path, "rb") as f:

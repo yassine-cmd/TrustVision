@@ -7,9 +7,10 @@ Provides ultra-fast (< 0.5s) real-time interactive inference for Gradio Tab 3:
 - Outputs: Perturbed image, calibrated prediction & confidence, Grad-CAM & IG heatmaps.
 """
 
+import logging
 import time
 from pathlib import Path
-from typing import Dict, Any, Optional, Union, Tuple
+from typing import Any, Dict, Optional, Tuple, Union
 
 import numpy as np
 from PIL import Image
@@ -17,52 +18,50 @@ import torch
 import torch.nn.functional as F
 
 from src.data import NEU_CLASSES
-from src.eval import load_model_checkpoint, fgsm_attack
+from src.eval import fgsm_attack, load_model_checkpoint, load_s2_temperature
 from src.xai_cal_adv import GradCAM, integrated_gradients
 from src.ood import InputSanitizer, MahalanobisOODDetector, EnergyOODDetector
 
-
+logger = logging.getLogger(__name__)
+ROOT = Path(__file__).resolve().parents[1]
 class TrustVisionTab3Auditor:
     """
     Stateful inference auditor holding pre-loaded models and calibrated OOD detectors
     in memory to ensure sub-0.5-second responses without dynamic re-training or disk thrashing.
+
+    Timing contract:
+    - ``latency_ms`` / ``forward_latency_ms`` / ``sub_500ms_contract_met`` measure
+      only the model forward pass + softmax calibration step.
+    - ``xai_latency_ms`` measures Grad-CAM (+ optional Integrated Gradients).
+    - ``total_pipeline_ms`` measures the full monotonic audit call (preprocess through XAI).
     """
 
     def __init__(
         self,
-        base_checkpoint: str = "checkpoints/cnn_base_seed42.pt",
-        adv_checkpoint: Optional[str] = "checkpoints/cnn_adv_seed42.pt",
-        base_ood_checkpoint: str = "checkpoints/ood_base_seed42.pt",
-        adv_ood_checkpoint: Optional[str] = "checkpoints/ood_adv_seed42.pt",
+        root: Union[str, Path] = ROOT,
+        models: Tuple[str, ...] = ("base", "adv"),
         device: Optional[torch.device] = None,
     ):
-        if device is None:
-            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.device = device
+        """Loads the requested models ("base" = S2, "adv" = S3) and their detectors from ``root``."""
+        root = Path(root)
+        self.device = device or torch.device("cuda" if torch.cuda.is_available() else "cpu")
         self.classes = NEU_CLASSES
         self.sanitizer = InputSanitizer(target_size=96, min_res=16)
-        self.energy_detector = EnergyOODDetector(temperature=0.9276, min_energy_score=2.0, max_energy_score=40.0)
 
-        print(f"[Gradio Tab 3] Pre-loading models and OOD detectors on {self.device}...")
+        # The [2, 40] bounds were set with the S2 temperature. Using S3's own T without refitting
+        # them rejects more genuine plates (18 instead of 13 of the 360 test images).
+        self.energy_detector = EnergyOODDetector(
+            temperature=load_s2_temperature(root), min_energy_score=2.0, max_energy_score=40.0
+        )
+        checkpoints = root / "checkpoints"
         self.models = {
-            "base": load_model_checkpoint(base_checkpoint, device=self.device),
+            name: load_model_checkpoint(checkpoints / f"cnn_{name}_seed42.pt", device=self.device) for name in models
         }
-        self.explainers = {
-            "base": GradCAM(self.models["base"]),
+        self.explainers = {name: GradCAM(model) for name, model in self.models.items()}
+        self.ood_detectors = {
+            name: MahalanobisOODDetector.load(checkpoints / f"ood_{name}_seed42.pt", device=self.device)
+            for name in models
         }
-        self.ood_detectors = {}
-        if Path(base_ood_checkpoint).exists():
-            self.ood_detectors["base"] = MahalanobisOODDetector.load(base_ood_checkpoint, device=self.device)
-        else:
-            self.ood_detectors["base"] = MahalanobisOODDetector(threshold=1584.42, device=self.device)
-
-        if adv_checkpoint and Path(adv_checkpoint).exists():
-            self.models["adv"] = load_model_checkpoint(adv_checkpoint, device=self.device)
-            self.explainers["adv"] = GradCAM(self.models["adv"])
-            if adv_ood_checkpoint and Path(adv_ood_checkpoint).exists():
-                self.ood_detectors["adv"] = MahalanobisOODDetector.load(adv_ood_checkpoint, device=self.device)
-            else:
-                self.ood_detectors["adv"] = MahalanobisOODDetector(threshold=1333.63, device=self.device)
 
     def preprocess(self, image_input: Union[Image.Image, np.ndarray, torch.Tensor]) -> torch.Tensor:
         """Sanitizes and standardizes input to (1, 3, 96, 96) tensor in [0, 1]."""
@@ -78,30 +77,31 @@ class TrustVisionTab3Auditor:
         ig_steps: int = 20,
     ) -> Dict[str, Any]:
         """
-        Runs complete trust and safety audit in < 0.5s:
+        Runs complete trust and safety audit:
         1. Sanitizes input tensor (rejects NaNs, Infs, dimensional mismatches).
         2. Applies FGSM attack with budget epsilon in [0, 1] pixel space.
         3. Computes calibrated probabilities via Temperature Scaling (logits / T).
         4. Evaluates Out-of-Distribution status via Mahalanobis distance & Energy score.
         5. Computes Grad-CAM and optionally Integrated Gradients heatmaps.
         """
-        t0 = time.time()
-        model_key = "adv" if model_type.lower().startswith("adv") and "adv" in self.models else "base"
-        model = self.models[model_key]
-        explainer = self.explainers[model_key]
-        ood_det = self.ood_detectors.get(model_key, self.ood_detectors["base"])
+        t0 = time.perf_counter()
+        model = self.models[model_type]
+        explainer = self.explainers[model_type]
+        ood_det = self.ood_detectors[model_type]
+        energy_det = self.energy_detector
 
         # 1. Sanitization
         try:
             x_clean = self.preprocess(image_input)
         except Exception as exc:
             return {
-                "model_evaluated": model_key,
+                "model_evaluated": model_type,
                 "is_ood": True,
                 "ood_reason": f"ANOMALIE_FORMAT: {exc}",
                 "predicted_class": "REJET NUMÉRIQUE (OOD)",
                 "raw_class": "inconnu",
                 "confidence": 0.0,
+                "confidence_raw": 0.0,
                 "temperature_used": float(temperature),
                 "epsilon_used": float(epsilon),
                 "mahalanobis_dist": 99999.0,
@@ -113,7 +113,9 @@ class TrustVisionTab3Auditor:
                 "grad_cam_map": np.zeros((96, 96), dtype=np.float32),
                 "integrated_gradients_map": None,
                 "latency_ms": 0.1,
-                "total_pipeline_ms": 0.1,
+                "forward_latency_ms": 0.1,
+                "xai_latency_ms": 0.0,
+                "total_pipeline_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 "sub_500ms_contract_met": True,
             }
 
@@ -125,7 +127,7 @@ class TrustVisionTab3Auditor:
         else:
             x_perturbed = x_clean.clone()
 
-        # 3. Single forward pass & Feature extraction (timed for < 0.5s inference contract)
+        # 3. Single forward pass & Feature extraction (timed for < 0.5s forward inference contract)
         t_infer_start = time.perf_counter()
         temp_val = max(float(temperature), 1e-3)
         with torch.no_grad():
@@ -138,13 +140,13 @@ class TrustVisionTab3Auditor:
 
         infer_latency_ms = (time.perf_counter() - t_infer_start) * 1000.0
 
-        # 4. Scientific OOD Gating (Mahalanobis feature distance & Energy score at calibrated T=0.9276)
+        # 4. Scientific OOD Gating (Mahalanobis feature distance & model-calibrated Energy score)
         feat_norm = float(features.norm(dim=1)[0].item())
-        m_dist = float(ood_det.compute_distances(features)[0].item()) if ood_det.centroids is not None else 0.0
-        energy_score = float(self.energy_detector.compute_energy_score(raw_logits)[0].item())
+        m_dist = float(ood_det.compute_distances(features)[0].item())
+        energy_score = float(energy_det.compute_energy_score(raw_logits)[0].item())
 
-        is_mahal_ood = bool(m_dist > ood_det.threshold)
-        is_energy_ood = bool((energy_score < self.energy_detector.min_energy_score) or (energy_score > self.energy_detector.max_energy_score))
+        is_mahal_ood = m_dist > ood_det.threshold
+        is_energy_ood = bool((energy_score < energy_det.min_energy_score) or (energy_score > energy_det.max_energy_score))
         is_norm_ood = bool(feat_norm > 50.0)
 
         is_ood = is_mahal_ood or is_energy_ood or is_norm_ood
@@ -152,30 +154,36 @@ class TrustVisionTab3Auditor:
         if is_mahal_ood:
             reasons.append(f"Mahalanobis D_M {m_dist:.1f} > {ood_det.threshold:.1f}")
         if is_energy_ood:
-            if energy_score < 2.0:
-                reasons.append(f"Énergie S_E {energy_score:.1f} < 2.0 (OOD)")
+            if energy_score < energy_det.min_energy_score:
+                reasons.append(f"Énergie S_E {energy_score:.1f} < {energy_det.min_energy_score:.1f} (OOD)")
             else:
-                reasons.append(f"Énergie S_E {energy_score:.1f} > 40.0 (Divergence)")
+                reasons.append(f"Énergie S_E {energy_score:.1f} > {energy_det.max_energy_score:.1f} (Divergence)")
         if is_norm_ood:
             reasons.append(f"Norme ||z|| {feat_norm:.1f} > 50.0")
         ood_reason = " & ".join(reasons) if reasons else None
 
-        # 5. Grad-CAM saliency map
-        cam_map = explainer(x_perturbed, target_classes=[pred_idx])[0]
+        # 5. Grad-CAM & optional Integrated Gradients
+        t_xai_start = time.perf_counter()
+        cam_map = np.nan_to_num(
+            np.asarray(explainer(x_perturbed, target_classes=[pred_idx])[0], dtype=np.float32),
+            nan=0.0,
+            posinf=1.0,
+            neginf=0.0,
+        )
 
-        # 6. Integrated Gradients
         ig_map = None
         if include_ig:
             ig_maps, _ = integrated_gradients(model, x_perturbed, target_classes=[pred_idx], steps=ig_steps)
-            ig_map = ig_maps[0]
+            ig_map = np.nan_to_num(np.asarray(ig_maps[0], dtype=np.float32), nan=0.0, posinf=1.0, neginf=0.0)
+        xai_latency_ms = (time.perf_counter() - t_xai_start) * 1000.0
 
-        elapsed_ms = (time.time() - t0) * 1000.0
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
 
         # Perturbed image as HWC numpy array in [0, 1]
         perturbed_np = x_perturbed.squeeze(0).permute(1, 2, 0).detach().cpu().numpy()
 
         return {
-            "model_evaluated": model_key,
+            "model_evaluated": model_type,
             "predicted_class": self.classes[pred_idx],
             "ood_label": "HORS-DISTRIBUTION (OOD)" if is_ood else self.classes[pred_idx],
             "is_ood": is_ood,
@@ -185,6 +193,7 @@ class TrustVisionTab3Auditor:
             "energy_score": round(energy_score, 2),
             "feature_norm": round(feat_norm, 2),
             "confidence": round(confidence, 4),
+            "confidence_raw": confidence,
             "temperature_used": round(temp_val, 4),
             "epsilon_used": round(float(epsilon), 4),
             "class_probabilities": {
@@ -195,6 +204,8 @@ class TrustVisionTab3Auditor:
             "grad_cam_map": cam_map,
             "integrated_gradients_map": ig_map,
             "latency_ms": round(infer_latency_ms, 2),
+            "forward_latency_ms": round(infer_latency_ms, 2),
+            "xai_latency_ms": round(xai_latency_ms, 2),
             "total_pipeline_ms": round(elapsed_ms, 2),
             "sub_500ms_contract_met": bool(infer_latency_ms < 500.0),
         }

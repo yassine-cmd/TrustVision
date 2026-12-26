@@ -35,7 +35,7 @@ from torch.utils.data import DataLoader
 from torchvision import transforms
 
 from src.data import get_dataloaders
-from src.eval import evaluate_all
+from src.eval import evaluate_all, load_backbone
 from src.member_c_utils import calibrated_summary, fit_temperature_and_evaluate
 from src.model import SimCLRProjectionHead, TrustVisionCNN
 
@@ -44,17 +44,43 @@ from src.model import SimCLRProjectionHead, TrustVisionCNN
 # Augmentations
 # ---------------------------------------------------------------------------
 
-def build_simclr_augmentation(img_size: int = 96, strength: float = 1.0) -> transforms.Compose:
+class PerSampleAugmentation(nn.Module):
+    """Applies a stochastic torchvision transform independently to every image in a batch.
+
+    Torchvision v1 transforms sample one set of random parameters per call on a
+    4D ``(B, C, H, W)`` tensor, which correlates every image in a SimCLR batch.
+    Wrapping the transform guarantees independent augmentation draws per image
+    while staying callable on single ``(C, H, W)``/PIL images and batches.
     """
-    Grayscale-friendly augmentation pipeline for steel-surface images.
+
+    def __init__(self, transform: transforms.Compose):
+        super().__init__()
+        self.transform = transform
+
+    def forward(self, images):
+        if isinstance(images, torch.Tensor):
+            if images.ndim == 4:
+                return torch.stack([self.transform(img) for img in images], dim=0)
+            if images.ndim == 3:
+                return self.transform(images)
+            raise ValueError(
+                f"Expected 3D or 4D image tensor, got shape {tuple(images.shape)}."
+            )
+        return self.transform(images)
+
+
+def build_simclr_augmentation(img_size: int = 96, strength: float = 1.0) -> PerSampleAugmentation:
+    """
+    Grayscale-friendly per-image augmentation pipeline for steel-surface images.
 
     NEU-CLS images are single-channel but converted to 3-channel RGB. Heavy
     hue/saturation changes are therefore avoided; geometric transforms and
-    mild photometric jitter are used instead.
+    mild photometric jitter are used instead. Each image in a batch receives
+    independent random transform parameters.
     """
     crop_scale = (max(0.20, 0.50 - 0.10 * strength), 1.0)
     jitter = 0.35 * strength
-    return transforms.Compose(
+    base_transform = transforms.Compose(
         [
             transforms.RandomResizedCrop(
                 img_size,
@@ -80,6 +106,7 @@ def build_simclr_augmentation(img_size: int = 96, strength: float = 1.0) -> tran
             ),
         ]
     )
+    return PerSampleAugmentation(base_transform)
 
 
 # ---------------------------------------------------------------------------
@@ -103,6 +130,10 @@ def nt_xent_loss(
     """
     if z_i.shape != z_j.shape:
         raise ValueError(f"View shape mismatch: {z_i.shape} vs {z_j.shape}")
+    if z_i.size(0) < 2:
+        raise ValueError(
+            f"nt_xent_loss requires batch_size >= 2 to form negative pairs; got {z_i.size(0)}."
+        )
     if temperature <= 0:
         raise ValueError("temperature must be strictly positive")
 
@@ -152,39 +183,6 @@ class SimCLRModel(nn.Module):
         return self.projector(features)
 
 
-class SimCLRLinearProbe(nn.Module):
-    """
-    Frozen SimCLR backbone + linear classifier.
-
-    Exposes the same logits interface as TrustVisionCNN so it can be passed to
-    the shared ``evaluate_all`` function (accuracy, ECE, FGSM robustness, ...).
-    """
-
-    def __init__(self, backbone: TrustVisionCNN, num_classes: int = 6):
-        super().__init__()
-        self.backbone = backbone
-        self.num_classes = num_classes
-        self.fc = nn.Linear(backbone.feature_dim, num_classes)
-        for parameter in self.backbone.parameters():
-            parameter.requires_grad = False
-
-    def train(self, mode: bool = True):
-        # Keep BatchNorm statistics frozen while probing.
-        super().train(mode)
-        self.backbone.eval()
-        return self
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # NOTE: no torch.no_grad() here: the shared evaluator needs gradients
-        # w.r.t. the input to build FGSM adversarial examples. The backbone
-        # parameters are frozen, but the graph to the input must stay alive.
-        features = self.backbone.get_features(x)
-        return self.fc(features)
-
-
-# ---------------------------------------------------------------------------
-# Pre-training
-# ---------------------------------------------------------------------------
 
 def simclr_pretrain(
     train_loader: DataLoader,
@@ -199,6 +197,7 @@ def simclr_pretrain(
     max_batches_per_epoch: Optional[int] = None,
     num_classes: int = 6,
     verbose: bool = True,
+    seed: Optional[int] = None,
 ) -> Tuple[SimCLRModel, Dict[str, List[float]]]:
     """
     Trains the shared backbone with SimCLR on unlabeled images.
@@ -208,6 +207,12 @@ def simclr_pretrain(
     ``num_classes`` only sets the (discarded) classifier head size so the saved
     backbone matches the downstream 3-class or 6-class model contract.
     """
+    if seed is not None:
+        torch.manual_seed(seed)
+        np.random.seed(seed)
+        if torch.cuda.is_available():
+            torch.cuda.manual_seed_all(seed)
+
     if device is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -234,6 +239,9 @@ def simclr_pretrain(
                 break
 
             images = batch[0] if isinstance(batch, (list, tuple)) else batch
+            if images.size(0) < 2:
+                # NT-Xent requires at least 2 images per batch to form negatives.
+                continue
             images = images.to(device)
 
             view_i = augmentation(images)
@@ -251,8 +259,11 @@ def simclr_pretrain(
             running_loss += float(loss.item())
             n_batches += 1
 
+        if n_batches == 0:
+            raise ValueError("SimCLR requires at least one batch with batch_size >= 2.")
+
         scheduler.step()
-        epoch_loss = running_loss / max(1, n_batches)
+        epoch_loss = running_loss / n_batches
         history["epoch"].append(epoch)
         history["loss"].append(round(epoch_loss, 4))
         if verbose:
@@ -328,11 +339,18 @@ def build_probe_module(
             self.num_classes = num_classes
             self.fc = nn.Linear(backbone.feature_dim, num_classes)  # compatibility
 
+        def train(self, mode: bool = True):
+            super().train(mode)
+            self.backbone.eval()
+            return self
+
         def forward(self, x: torch.Tensor) -> torch.Tensor:
             # Keep the input graph alive for FGSM (backbone weights stay frozen).
+            # NOTE: self.fc is kept only for interface compatibility; use
+            # fold_probe_into_backbone() before passing to OOD/export pipelines.
             feats = self.backbone.get_features(x)
             x_norm = (feats - self.mean.to(feats.device)) / self.scale.to(feats.device)
-            return x_norm @ self.weight.t() + self.bias
+            return x_norm @ self.weight.to(feats.device).t() + self.bias.to(feats.device)
 
     return _ProbeModule(), clf, scaler
 
@@ -399,10 +417,7 @@ def evaluate_simclr_label_fractions(
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
     backbone = TrustVisionCNN(num_classes=num_classes)
-    state = torch.load(backbone_path, map_location=device, weights_only=False)
-    if isinstance(state, dict) and "state_dict" in state:
-        state = state["state_dict"]
-    backbone.load_state_dict(state, strict=False)
+    load_backbone(backbone, backbone_path, device)
     backbone.to(device).eval()
 
     results: Dict[str, Dict[str, float]] = {}
@@ -413,7 +428,6 @@ def evaluate_simclr_label_fractions(
             seed=seed,
             img_size=96,
             label_fraction=fraction,
-            num_classes=num_classes,
             auto_download=True,
         )
         features_train, labels_train = extract_features(backbone, train_loader, device=device)
@@ -430,6 +444,7 @@ def evaluate_simclr_label_fractions(
             calibrated = fit_temperature_and_evaluate(
                 probe_module, cal_loader, test_loader, device=device
             )
+            metrics["cal_acc"] = calibrated.get("cal_acc")
             metrics["calibrated"] = calibrated_summary(calibrated)
 
         if probe_checkpoint_pattern is not None:

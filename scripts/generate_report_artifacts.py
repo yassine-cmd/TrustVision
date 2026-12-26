@@ -13,16 +13,27 @@ Outputs:
   - results/figures/s1_simclr_label_efficiency.pdf
   - results/figures/s1_multiseed_ci.pdf
   - results/figures/s4_ewc_lambda_sweep.pdf
+
+Usage:
+  python -m scripts.generate_report_artifacts
+  python scripts/generate_report_artifacts.py
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import platform
+import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Tuple
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+ROOT = REPO_ROOT
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 import matplotlib
 matplotlib.use("Agg")
@@ -35,16 +46,37 @@ import transformers
 from sklearn.metrics import classification_report, confusion_matrix, roc_auc_score
 
 from src.data import NEU_CLASSES, get_dataloaders
-from src.eval import fgsm_attack, load_model_checkpoint
+from src.eval import fgsm_attack, load_model_checkpoint, load_s2_temperature
 from src.model import SimCLRProjectionHead, TrustVisionCNN
 from src.ood import EnergyOODDetector, InputSanitizer, MahalanobisOODDetector
 from src.train import set_seed
 from src.xai_cal_adv import GradCAM
 
 
-ROOT = Path(__file__).resolve().parents[1]
-FIG_DIR = ROOT / "results" / "figures"
+FIG_DIR = REPO_ROOT / "results" / "figures"
 SHORT_CLASSES = ["Cr", "In", "Pa", "PS", "RS", "Sc"]
+
+
+def _has_stochastic_transforms(dataset: Any) -> bool:
+    """Return True if a dataset (unwrapping Subset) contains stochastic transforms."""
+    while hasattr(dataset, "dataset"):
+        dataset = dataset.dataset
+    transform = getattr(dataset, "transform", None)
+    if transform is None:
+        return False
+    ops = getattr(transform, "transforms", [transform])
+    deterministic_types = (
+        torchvision.transforms.Resize,
+        torchvision.transforms.CenterCrop,
+        torchvision.transforms.ToTensor,
+        torchvision.transforms.Normalize,
+        torchvision.transforms.Grayscale,
+        torchvision.transforms.ConvertImageDtype,
+    )
+    for op in ops:
+        if not isinstance(op, deterministic_types):
+            return True
+    return False
 
 
 def collect_environment_info() -> Dict[str, Any]:
@@ -151,19 +183,12 @@ def summarize_model_params() -> Dict[str, Any]:
         },
     }
 
-    # Try local HF CLIP backbone parameter inspection (offline only)
-    try:
-        clip_model = transformers.CLIPModel.from_pretrained(
-            "openai/clip-vit-base-patch32", local_files_only=True
-        )
-        summary["CLIP_ViT_B32_Backbone"] = {
-            "total_params": int(sum(p.numel() for p in clip_model.parameters())),
-            "vision_model_params": int(sum(p.numel() for p in clip_model.vision_model.parameters())),
-            "visual_projection_params": int(sum(p.numel() for p in clip_model.visual_projection.parameters())),
-        }
-    except Exception as exc:
-        summary["CLIP_ViT_B32_Backbone"] = {"error": str(exc)}
-
+    clip_model = transformers.CLIPModel.from_pretrained("openai/clip-vit-base-patch32")
+    summary["CLIP_ViT_B32_Backbone"] = {
+        "total_params": int(sum(p.numel() for p in clip_model.parameters())),
+        "vision_model_params": int(sum(p.numel() for p in clip_model.vision_model.parameters())),
+        "visual_projection_params": int(sum(p.numel() for p in clip_model.visual_projection.parameters())),
+    }
     return summary
 
 
@@ -173,14 +198,8 @@ def benchmark_inference_latencies() -> Dict[str, Any]:
     cnn = load_model_checkpoint(str(ROOT / "checkpoints/cnn_base_seed42.pt"), device=device)
     cnn.eval()
 
-    ckpt_ood = torch.load(str(ROOT / "checkpoints/ood_base_seed42.pt"), map_location=device, weights_only=False)
-    maha = MahalanobisOODDetector(
-        centroids=ckpt_ood["centroids"],
-        inv_cov=ckpt_ood["inv_cov"],
-        threshold=ckpt_ood["threshold"],
-        device=device,
-    )
-    energy = EnergyOODDetector(temperature=0.9276)
+    maha = MahalanobisOODDetector.load(REPO_ROOT / "checkpoints/ood_base_seed42.pt", device=device)
+    energy = EnergyOODDetector(temperature=load_s2_temperature(REPO_ROOT))
     x_cnn = torch.rand(1, 3, 96, 96)
 
     def _bench(fn, warmup: int = 10, runs: int = 100) -> Dict[str, float]:
@@ -198,33 +217,22 @@ def benchmark_inference_latencies() -> Dict[str, Any]:
             "p95_ms": round(float(np.percentile(arr, 95)), 3),
         }
 
+    def cnn_and_filter():  # like the application: the features are computed once
+        features = cnn.get_features(x_cnn)
+        energy.compute_energy_score(cnn.fc(features))
+        maha.compute_distances(features)
+
     with torch.no_grad():
         lat_cnn = _bench(lambda: cnn(x_cnn))
-        lat_cnn_ood = _bench(lambda: (
-            energy.compute_energy_score(cnn(x_cnn)),
-            maha.compute_distances(cnn.get_features(x_cnn)),
-        ))
+        lat_cnn_ood = _bench(cnn_and_filter)
 
-    lat_clip = None
-    try:
-        clip_model = transformers.CLIPModel.from_pretrained(
-            "openai/clip-vit-base-patch32", local_files_only=True
-        ).to(device)
-        clip_model.eval()
-        probe = nn.Linear(512, 6).to(device)
-        x_clip = torch.rand(1, 3, 224, 224)
-        with torch.no_grad():
-            lat_clip = _bench(
-                lambda: probe(
-                    torch.nn.functional.normalize(
-                        clip_model.get_image_features(pixel_values=x_clip), dim=-1
-                    )
-                ),
-                warmup=2,
-                runs=10,
-            )
-    except Exception as exc:
-        lat_clip = {"error": str(exc)}
+    clip_model = transformers.CLIPModel.from_pretrained("openai/clip-vit-base-patch32").to(device).eval()
+    probe = nn.Linear(512, 6)
+    x_clip = torch.rand(1, 3, 224, 224)
+    with torch.no_grad():
+        lat_clip = _bench(
+            lambda: probe(nn.functional.normalize(clip_model.get_image_features(pixel_values=x_clip), dim=-1))
+        )
 
     return {
         "cpu_cnn_only": lat_cnn,
@@ -253,18 +261,22 @@ def run_diagnostic_train_val_curves(epochs: int = 15) -> Dict[str, Any]:
     Re-runs diagnostic 15-epoch trainings in memory (does NOT overwrite checkpoints)
     logging train AND calibration loss/accuracy per epoch + time/epoch.
     """
-    device = torch.device("cpu")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     train_loader, cal_loader, _, _ = get_dataloaders(
         root_dir=str(ROOT / "data/NEU-CLS"), batch_size=32, seed=42, img_size=96, auto_download=False
     )
 
-    # Preload tensors into RAM once so 30 epochs run in seconds without disk I/O overhead
-    # while keeping exact batch shuffling order from set_seed(42).
-    train_x, train_y = [], []
-    for imgs, lbls in torch.utils.data.DataLoader(train_loader.dataset, batch_size=128, shuffle=False):
-        train_x.append(imgs)
-        train_y.append(lbls)
-    train_ds_ram = torch.utils.data.TensorDataset(torch.cat(train_x), torch.cat(train_y))
+    # Preload tensors into RAM only when dataset transforms are strictly deterministic
+    # so stochastic augmentations are never frozen across epochs.
+    can_preload_train = not _has_stochastic_transforms(train_loader.dataset)
+    if can_preload_train:
+        train_x, train_y = [], []
+        for imgs, lbls in torch.utils.data.DataLoader(train_loader.dataset, batch_size=128, shuffle=False):
+            train_x.append(imgs)
+            train_y.append(lbls)
+        train_ds_ram = torch.utils.data.TensorDataset(torch.cat(train_x), torch.cat(train_y))
+    else:
+        train_ds_ram = None
 
     cal_x, cal_y = [], []
     for imgs, lbls in torch.utils.data.DataLoader(cal_loader.dataset, batch_size=128, shuffle=False):
@@ -283,9 +295,13 @@ def run_diagnostic_train_val_curves(epochs: int = 15) -> Dict[str, Any]:
     results = {}
     for mode_name, adv in [("baseline_cnn_s2", False), ("adversarial_cnn_s3", True)]:
         set_seed(42)
-        train_loader_ram = torch.utils.data.DataLoader(train_ds_ram, batch_size=32, shuffle=True)
+        if train_ds_ram is not None:
+            epoch_loader = torch.utils.data.DataLoader(train_ds_ram, batch_size=32, shuffle=True)
+        else:
+            epoch_loader = train_loader
         model = TrustVisionCNN(num_classes=6, feature_dim=256, normalize_input=True).to(device)
         crit = nn.CrossEntropyLoss()
+        # Matches src/train.py optimizer & scheduler (Adam + CosineAnnealingLR).
         opt = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-4)
         sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
 
@@ -302,7 +318,7 @@ def run_diagnostic_train_val_curves(epochs: int = 15) -> Dict[str, Any]:
             t0 = time.perf_counter()
             model.train()
             t_loss, t_corr, t_tot = 0.0, 0, 0
-            for imgs, lbls in train_loader_ram:
+            for imgs, lbls in epoch_loader:
                 imgs, lbls = imgs.to(device), lbls.to(device)
                 if adv:
                     n_adv = int(imgs.size(0) * 0.5)
@@ -344,6 +360,7 @@ def run_diagnostic_train_val_curves(epochs: int = 15) -> Dict[str, Any]:
             )
 
         hist["mean_epoch_compute_time_s"] = round(float(np.mean(hist["epoch_compute_time_s"])), 3)
+        hist["device"] = str(device)
         hist["disk_dataloader_pass_s"] = disk_dataloader_pass_s
         hist["total_compute_time_s"] = round(float(np.sum(hist["epoch_compute_time_s"])), 2)
         results[mode_name] = hist
@@ -402,24 +419,26 @@ def evaluate_ood_benchmarks() -> Dict[str, Any]:
     device = torch.device("cpu")
     model = load_model_checkpoint(str(ROOT / "checkpoints/cnn_base_seed42.pt"), device=device)
     model.eval()
-    ckpt_ood = torch.load(str(ROOT / "checkpoints/ood_base_seed42.pt"), map_location=device, weights_only=False)
+    ckpt_ood = torch.load(str(REPO_ROOT / "checkpoints/ood_base_seed42.pt"), map_location=device, weights_only=True)
     maha = MahalanobisOODDetector(
         centroids=ckpt_ood["centroids"],
         inv_cov=ckpt_ood["inv_cov"],
         threshold=ckpt_ood["threshold"],
         device=device,
     )
-    energy = EnergyOODDetector(temperature=0.9276, min_energy_score=2.0, max_energy_score=40.0)
+    energy = EnergyOODDetector(temperature=load_s2_temperature(REPO_ROOT), min_energy_score=2.0, max_energy_score=40.0)
 
     _, _, test_loader, _ = get_dataloaders(
-        root_dir=str(ROOT / "data/NEU-CLS"), batch_size=32, seed=42, img_size=96, auto_download=False
+        root_dir=str(REPO_ROOT / "data/NEU-CLS"), batch_size=32, seed=42, img_size=96, auto_download=False
     )
 
     id_imgs = torch.cat([imgs for imgs, _ in test_loader], dim=0)
     id_feats = model.get_features(id_imgs)
     id_logits = model.fc(id_feats)
     id_maha = maha.compute_distances(id_feats).numpy()
-    id_energy = energy.compute_energy_score(id_logits).numpy()
+    id_energy_flag, id_energy_t = energy.is_ood(id_logits)
+    id_energy = id_energy_t.numpy()
+    id_energy_fpr = float(id_energy_flag.float().mean().item())
 
     rng = torch.Generator().manual_seed(42)
     ood_sets = {
@@ -433,12 +452,17 @@ def evaluate_ood_benchmarks() -> Dict[str, Any]:
         feats = model.get_features(ood_x)
         logits = model.fc(feats)
         dists = maha.compute_distances(feats).numpy()
-        en = energy.compute_energy_score(logits).numpy()
+        en_flag, en_t = energy.is_ood(logits)
+        en = en_t.numpy()
 
         y_bin = np.concatenate([np.zeros(len(id_maha)), np.ones(len(dists))])
         scores_maha = np.concatenate([id_maha, dists])
+        scores_energy = np.concatenate([id_energy, en])
         auroc_maha = float(roc_auc_score(y_bin, scores_maha))
+        auroc_energy_upper = float(roc_auc_score(y_bin, scores_energy))
+        auroc_energy_lower = float(roc_auc_score(y_bin, -scores_energy))
         tpr_at_tau = float((dists > maha.threshold).mean())
+        tpr_energy = float(en_flag.float().mean().item())
 
         ood_summary[name] = {
             "num_samples": int(len(ood_x)),
@@ -447,6 +471,9 @@ def evaluate_ood_benchmarks() -> Dict[str, Any]:
             "energy_mean": round(float(en.mean()), 3),
             "tpr_at_tau": round(tpr_at_tau, 4),
             "auroc_mahalanobis": round(auroc_maha, 4),
+            "tpr_energy_at_bounds": round(tpr_energy, 4),
+            "auroc_energy_upper": round(auroc_energy_upper, 4),
+            "auroc_energy_lower": round(auroc_energy_lower, 4),
             "raw_distances": dists.tolist(),
         }
 
@@ -457,12 +484,14 @@ def evaluate_ood_benchmarks() -> Dict[str, Any]:
 
     return {
         "mahalanobis_threshold_tau": float(maha.threshold),
+        "energy_bounds": [float(energy.min_energy_score), float(energy.max_energy_score)],
         "in_distribution_test": {
             "num_samples": int(len(id_maha)),
             "maha_mean": round(float(id_maha.mean()), 2),
             "maha_p95": round(float(np.percentile(id_maha, 95)), 2),
             "energy_mean": round(float(id_energy.mean()), 3),
             "false_positive_rate_at_tau": round(float((id_maha > maha.threshold).mean()), 4),
+            "energy_false_positive_rate_at_bounds": round(id_energy_fpr, 4),
             "raw_distances": id_maha.tolist(),
         },
         "synthetic_ood": ood_summary,
@@ -515,13 +544,14 @@ def plot_confusion_matrices_grid(s2_s3: Dict[str, Any]) -> None:
     s1 = json.loads((ROOT / "results/s1_simclr.json").read_text(encoding="utf-8"))
     s4 = json.loads((ROOT / "results/s4_ewc.json").read_text(encoding="utf-8"))
 
+    ewc_replay = s4["strategies"]["ewc_replay"]
     panels = [
-        ("S0 · CLIP Linear Probe (99.44%)", s0["theme4_linear_probe"]["calibrated"]["confusion_matrix"]),
-        ("S1 · SimCLR 100% Probe (97.22%)", s1["simclr"]["label_fractions"]["100pct"]["confusion_matrix"]),
-        ("S2 · CNN Standard Base (98.06%)", s2_s3["S2_CNN_Base"]["confusion_matrix"]),
-        ("S3 · CNN Défense Adv (93.89%)", s2_s3["S3_CNN_Adv"]["confusion_matrix"]),
-        ("S4 · Replay Seul (93.06%)", s4["strategies"]["replay"]["metrics"]["confusion_matrix"]),
-        ("S4 · EWC + Replay λ=10 (86.39%)", s4["strategies"]["ewc_replay"]["metrics"]["confusion_matrix"]),
+        ("S0 · CLIP Linear Probe", s0["theme4_linear_probe"]["calibrated"]["confusion_matrix"]),
+        ("S1 · SimCLR 100% Probe", s1["simclr"]["label_fractions"]["100pct"]["confusion_matrix"]),
+        ("S2 · CNN Standard Base", s2_s3["S2_CNN_Base"]["confusion_matrix"]),
+        ("S3 · CNN Défense Adv", s2_s3["S3_CNN_Adv"]["confusion_matrix"]),
+        ("S4 · Replay Seul", s4["strategies"]["replay"]["metrics"]["confusion_matrix"]),
+        (f"S4 · EWC + Replay λ={ewc_replay['ewc_lambda']:g}", ewc_replay["metrics"]["confusion_matrix"]),
     ]
 
     fig, axes = plt.subplots(2, 3, figsize=(13.5, 8.2), dpi=300)
@@ -530,7 +560,8 @@ def plot_confusion_matrices_grid(s2_s3: Dict[str, Any]) -> None:
         row_sums = cm.sum(axis=1, keepdims=True)
         cm_norm = np.divide(cm, row_sums, out=np.zeros_like(cm), where=row_sums > 0) * 100.0
         im = ax.imshow(cm_norm, cmap="Blues", vmin=0.0, vmax=100.0)
-        ax.set_title(title, fontsize=10, fontweight="bold")
+        accuracy = 100.0 * np.trace(cm) / cm.sum()
+        ax.set_title(f"{title} ({accuracy:.2f}%)", fontsize=10, fontweight="bold")
         ax.set_xticks(range(6))
         ax.set_yticks(range(6))
         ax.set_xticklabels(SHORT_CLASSES, fontsize=8)
@@ -590,7 +621,7 @@ def plot_appendix_b_examples() -> None:
         root_dir=str(ROOT / "data/NEU-CLS"), batch_size=32, seed=42, img_size=96, auto_download=False
     )
 
-    T = 0.9276
+    T = load_s2_temperature(REPO_ROOT)
     correct_items, error_items = [], []
     seen_correct_cls = set()
 
@@ -631,7 +662,7 @@ def plot_appendix_b_examples() -> None:
         ax.axis("off")
 
     fig.suptitle(
-        "Annexe B — Prédictions Correctes (haut) vs Erreurs de Classification (bas) avec Grad-CAM (CNN Base T=0.9276)",
+        f"Annexe B — Prédictions Correctes (haut) vs Erreurs de Classification (bas) avec Grad-CAM (CNN Base T={T:.4f})",
         fontsize=11,
         fontweight="bold",
     )
@@ -660,6 +691,18 @@ def export_member_c_vector_pdfs() -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--latency-only", action="store_true",
+                        help="only remeasure the environment and CPU latencies on this machine")
+    out_path = ROOT / "results" / "report_artifacts.json"
+    if parser.parse_args().latency_only:
+        payload = json.loads(out_path.read_text(encoding="utf-8"))
+        payload["environment"] = collect_environment_info()
+        payload["inference_latencies"] = benchmark_inference_latencies()
+        out_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        print(json.dumps(payload["inference_latencies"], indent=2))
+        return
+
     FIG_DIR.mkdir(parents=True, exist_ok=True)
     print("[1/7] Collecting environment & model parameters...", flush=True)
     env = collect_environment_info()
@@ -702,7 +745,6 @@ def main() -> None:
         "s2_s3_confusion_and_per_class": s2_s3_cm,
         "ood_benchmark": ood_compact,
     }
-    out_path = ROOT / "results" / "report_artifacts.json"
     out_path.write_text(json.dumps(out_payload, indent=2), encoding="utf-8")
     print(f"[Done] Saved {out_path}")
 

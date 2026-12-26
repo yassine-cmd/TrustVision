@@ -1,0 +1,10 @@
+{
+  "model": "cnn_base_seed42.pt (S2)",
+  "split": "cal, seed 42",
+  "rule": "smallest hundredth above the most confident mistake",
+  "n": 180,
+  "mistakes": 6,
+  "worst_mistake_confidence": 0.9655,
+  "threshold": 0.97,
+  "sorted_automatically": 154
+}
